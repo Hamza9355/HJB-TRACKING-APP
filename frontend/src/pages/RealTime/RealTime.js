@@ -1,105 +1,209 @@
-import React, { useEffect, useState } from 'react';
-import { Box, Card, CardContent, Grid, Typography } from '@mui/material';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Box, Button, Card, CardContent, Chip, Grid, Typography } from '@mui/material';
+import { DirectionsCarOutlined, LocalGasStationOutlined, MapOutlined, SpeedOutlined } from '@mui/icons-material';
+import { Link } from 'react-router-dom';
 import { useSocket } from '../../context/SocketContext';
+import { iccarService, vehicleService } from '../../services/api';
 import LoadingSpinner from '../../components/Common/LoadingSpinner';
-import StatCard from '../../components/Common/StatCard';
-import { Videocam as CameraIcon } from '@mui/icons-material';
+import AlertCard from '../../components/Common/AlertCard';
 
 const RealTime = () => {
   const { socket, isConnected } = useSocket();
-  const [realtimeData, setRealtimeData] = useState({
-    activeSessionCount: 0,
-    lastUpdate: new Date(),
-  });
-  const [loading, setLoading] = useState(false);
+  const [vehicles, setVehicles] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [now, setNow] = useState(Date.now());
+
+  const loadVehicles = useCallback(async () => {
+    try {
+      const [vehicleResponse, statusResponse] = await Promise.all([
+        vehicleService.getAll(),
+        iccarService.getStatus(),
+      ]);
+      setVehicles(Array.isArray(vehicleResponse.data) ? vehicleResponse.data : []);
+      setSyncStatus(statusResponse.data);
+      setError('');
+    } catch (requestError) {
+      console.error('Erreur lors du chargement des données temps réel:', requestError);
+      setError('Impossible de charger la télémétrie des voitures.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!socket) return;
+    loadVehicles();
+  }, [loadVehicles]);
 
-    const handleSessionStarted = (session) => {
-      console.log('Nouvelle session en temps réel:', session);
-      setRealtimeData(prev => ({
-        ...prev,
-        activeSessionCount: prev.activeSessionCount + 1,
-        lastUpdate: new Date(),
-      }));
-    };
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-    const handleCycleAdded = (data) => {
-      console.log('Cycle ajouté en temps réel:', data);
-      setRealtimeData(prev => ({
-        ...prev,
-        lastUpdate: new Date(),
-      }));
-    };
+  const handleSyncCompleted = useCallback((status) => {
+    setSyncStatus(status);
+  }, []);
 
-    socket.on('session-started', handleSessionStarted);
-    socket.on('cycle-added', handleCycleAdded);
-    socket.on('session-completed', () => {
-      setRealtimeData(prev => ({
-        ...prev,
-        activeSessionCount: Math.max(0, prev.activeSessionCount - 1),
-        lastUpdate: new Date(),
-      }));
-    });
-
+  useEffect(() => {
+    if (!socket) return undefined;
+    socket.on('connect', loadVehicles);
+    socket.on('iccar-telemetry-updated', loadVehicles);
+    socket.on('vehicle-updated', loadVehicles);
+    socket.on('iccar-sync-completed', handleSyncCompleted);
     return () => {
-      socket.off('session-started', handleSessionStarted);
-      socket.off('cycle-added', handleCycleAdded);
-      socket.off('session-completed');
+      socket.off('connect', loadVehicles);
+      socket.off('iccar-telemetry-updated', loadVehicles);
+      socket.off('vehicle-updated', loadVehicles);
+      socket.off('iccar-sync-completed', handleSyncCompleted);
     };
-  }, [socket]);
+  }, [socket, loadVehicles, handleSyncCompleted]);
+
+  useEffect(() => {
+    if (isConnected) return undefined;
+    const refreshTimer = window.setInterval(loadVehicles, 1000);
+    return () => window.clearInterval(refreshTimer);
+  }, [isConnected, loadVehicles]);
+
+  if (loading) return <LoadingSpinner />;
+
+  const lastSyncAt = syncStatus?.lastSyncAt ? new Date(syncStatus.lastSyncAt) : null;
+  const syncAgeSeconds = lastSyncAt ? Math.max(0, Math.floor((now - lastSyncAt.getTime()) / 1000)) : null;
+  const isCollectorConnected = syncStatus?.status === 'connected' &&
+    syncAgeSeconds <= (syncStatus.staleAfterSeconds || 15);
+  const syncLabel = isCollectorConnected
+    ? 'Session icCar active'
+    : syncStatus?.status === 'waiting'
+      ? 'Collecteur en attente'
+      : 'Données icCar périmées';
 
   return (
-    <Box sx={{ p: 3 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
-        <Typography variant="h4" sx={{ fontWeight: 'bold' }}>
-          Suivi en Temps Réel
-        </Typography>
-        <Box sx={{ color: isConnected ? '#4caf50' : '#f44336', display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: isConnected ? '#4caf50' : '#f44336', animation: 'pulse 2s infinite' }} />
-          {isConnected ? 'En ligne' : 'Hors ligne'}
+    <Box className="page-container">
+      <Box className="page-heading">
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700 }}>Suivi en temps réel</Typography>
+          <Typography color="text.secondary">
+            Données reçues depuis icCar
+            {syncAgeSeconds !== null ? ` · dernière synchronisation il y a ${syncAgeSeconds} s` : ''}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <Button
+            component={Link}
+            to="/map"
+            variant="outlined"
+            startIcon={<MapOutlined />}
+          >
+            Voir la carte live
+          </Button>
+          <Chip label={syncLabel} color={isCollectorConnected ? 'success' : 'warning'} />
+          <Chip
+            label={isConnected ? 'Temps réel connecté' : 'Temps réel déconnecté'}
+            color={isConnected ? 'success' : 'default'}
+            variant={isConnected ? 'filled' : 'outlined'}
+          />
         </Box>
       </Box>
 
-      <Grid container spacing={3}>
-        <Grid item xs={12} md={6}>
-          <StatCard
-            title="Sessions Actives"
-            value={realtimeData.activeSessionCount}
-            unit="en cours"
-            icon={CameraIcon}
-            color="#ff9800"
-          />
-        </Grid>
-        <Grid item xs={12} md={6}>
-          <Card sx={{ background: 'rgba(26, 35, 126, 0.5)', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
-            <CardContent>
-              <Typography color="textSecondary" gutterBottom>
-                Dernière mise à jour
-              </Typography>
-              <Typography variant="h5" sx={{ fontWeight: 'bold' }}>
-                {realtimeData.lastUpdate.toLocaleTimeString()}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-      </Grid>
+      {error && <AlertCard type="error" title="Erreur de télémétrie" message={error} />}
+      {syncStatus?.unmatched > 0 && (
+        <AlertCard
+          type="warning"
+          title="Voitures icCar non associées"
+          message={`${syncStatus.unmatched} ligne(s) icCar ne correspondent à aucune immatriculation enregistrée.`}
+        />
+      )}
 
-      <Card sx={{ background: 'rgba(26, 35, 126, 0.5)', border: '1px solid rgba(255, 255, 255, 0.1)', mt: 4 }}>
-        <CardContent>
-          <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 2 }}>
-            Flux en Direct
-          </Typography>
-          <Typography variant="body2" sx={{ color: 'rgba(255, 255, 255, 0.7)' }}>
-            Les mises à jour en temps réel s'affichent ici via WebSocket
-          </Typography>
-          <Box sx={{ mt: 2, p: 2, bgcolor: 'rgba(0, 0, 0, 0.2)', borderRadius: 1, minHeight: '300px', fontFamily: 'monospace', color: '#4caf50', fontSize: '0.875rem', overflowY: 'auto' }}>
-            <Typography>Connexion WebSocket établie: {isConnected ? 'OUI' : 'NON'}</Typography>
-            <Typography>Dernière mise à jour: {realtimeData.lastUpdate.toISOString()}</Typography>
-          </Box>
-        </CardContent>
-      </Card>
+      {vehicles.length === 0 ? (
+        <Card className="content-card"><CardContent className="empty-state">Ajoute d’abord une voiture de service pour afficher son suivi.</CardContent></Card>
+      ) : (
+        <Grid container spacing={2.5}>
+          {vehicles.map((vehicle) => (
+            <Grid item xs={12} md={6} xl={4} key={vehicle._id}>
+              <Card className="content-card">
+                <CardContent>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, mb: 2 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                      <DirectionsCarOutlined color="primary" />
+                      <Box>
+                        <Typography sx={{ fontWeight: 700 }}>{vehicle.registration_number}</Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {[vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ') || 'Voiture de service'}
+                        </Typography>
+                      </Box>
+                    </Box>
+                    <Chip size="small" label={vehicle.iccar?.status || 'Non synchronisée'} />
+                  </Box>
+
+                  <Grid container spacing={1.5}>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span><SpeedOutlined fontSize="small" /> Vitesse</span>
+                        <strong>{vehicle.iccar?.speedKmh == null ? '—' : `${vehicle.iccar.speedKmh} km/h`}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span><LocalGasStationOutlined fontSize="small" /> Carburant</span>
+                        <strong>{vehicle.iccar?.fuelPercent == null ? '—' : `${vehicle.iccar.fuelPercent} %`}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span>Quantité carburant</span>
+                        <strong>{vehicle.iccar?.fuelQuantity == null ? '—' : `${vehicle.iccar.fuelQuantity} L`}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span>Prix carburant</span>
+                        <strong>{vehicle.iccar?.fuelPrice == null ? '—' : vehicle.iccar.fuelPrice}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span>Distance</span>
+                        <strong>{vehicle.iccar?.distanceKm == null ? '—' : `${vehicle.iccar.distanceKm} km`}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span>Odomètre</span>
+                        <strong>{vehicle.iccar?.odometerKm == null ? '—' : `${vehicle.iccar.odometerKm} km`}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6}>
+                      <Box className="fleet-status-row">
+                        <span>Moteur</span>
+                        <strong>{vehicle.iccar?.engineOn == null ? '—' : vehicle.iccar.engineOn ? 'Allumé' : 'Éteint'}</strong>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={12}>
+                      <Box className="fleet-status-row">
+                        <span>Position GPS</span>
+                        <strong>
+                          {vehicle.iccar?.latitude == null || vehicle.iccar?.longitude == null
+                            ? '—'
+                            : `${vehicle.iccar.latitude}, ${vehicle.iccar.longitude}`}
+                        </strong>
+                      </Box>
+                    </Grid>
+                  </Grid>
+                  <Typography variant="caption" color="text.secondary">
+                    Donnée icCar : {vehicle.iccar?.lastConnectedAt
+                      ? new Date(vehicle.iccar.lastConnectedAt).toLocaleString()
+                      : 'date indisponible'}
+                    {' · '}
+                    Synchronisée : {vehicle.iccar?.lastSyncedAt
+                      ? new Date(vehicle.iccar.lastSyncedAt).toLocaleTimeString()
+                      : 'en attente'}
+                  </Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+          ))}
+        </Grid>
+      )}
     </Box>
   );
 };

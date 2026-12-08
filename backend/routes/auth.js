@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
-const nodemailer = require('nodemailer');
+const { sendEmail, getConfigurationError } = require('../services/emailNotifications');
 const User = require('../models/User');
 const twilio = require('twilio');
 
@@ -9,18 +9,6 @@ const twilio = require('twilio');
 let client = null;
 if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_ACCOUNT_SID.startsWith('AC')) {
   client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-}
-
-// Initialiser Nodemailer (optionnel)
-let transporter = null;
-if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
-  transporter = nodemailer.createTransport({
-    service: process.env.EMAIL_SERVICE || 'gmail',
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
 }
 
 // Générer JWT token
@@ -32,14 +20,17 @@ const generateToken = (userId) => {
 
 // Envoyer email de vérification
 const sendVerificationEmail = async (email, code) => {
-  if (!transporter) {
+  const configurationError = getConfigurationError();
+  if (configurationError && process.env.NODE_ENV === 'production') {
+    throw new Error(`Configuration courriel incomplète : ${configurationError}`);
+  }
+  if (configurationError) {
     console.log(`📧 Email de vérification (MODE DEV): Code ${code} pour ${email}`);
     return;
   }
-  
+
   try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_USER,
+    await sendEmail({
       to: email,
       subject: 'Vérifiez votre email - HJB Tracking',
       html: `
@@ -57,13 +48,17 @@ const sendVerificationEmail = async (email, code) => {
     });
   } catch (error) {
     console.error('Erreur envoi email:', error);
-    console.log(`📧 Mode fallback: Code ${code}`);
+    throw error;
   }
 };
 
 // Envoyer WhatsApp/SMS de vérification
 const sendVerificationSMS = async (phone, code) => {
   if (!client) {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('Vérification téléphonique ignorée : Twilio n’est pas configuré.');
+      return;
+    }
     console.log(`📱 SMS de vérification (MODE DEV): Code ${code} pour ${phone}`);
     return;
   }
@@ -80,10 +75,23 @@ const sendVerificationSMS = async (phone, code) => {
   }
 };
 
+// TEST ENDPOINT - Répondre très rapidement
+router.post('/test', (req, res) => {
+  res.json({ success: true, message: 'Backend répond!' });
+});
+
 // INSCRIPTION
 router.post('/register', async (req, res) => {
   try {
     const { firstName, lastName, email, phone, password, confirmPassword } = req.body;
+
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (!process.env.REGISTRATION_INVITE_CODE ||
+        req.body.inviteCode !== process.env.REGISTRATION_INVITE_CODE)
+    ) {
+      return res.status(403).json({ error: 'Code d’invitation invalide.' });
+    }
 
     // Log les données reçues
     console.log('📝 Données d\'inscription reçues:', { firstName, lastName, email, phone, passwordLength: password?.length });
@@ -129,17 +137,27 @@ router.post('/register', async (req, res) => {
     await user.save();
     console.log('✅ Utilisateur créé avec succès:', user._id);
 
-    // Envoyer codes de vérification
-    await Promise.all([
+    // Envoyer codes de vérification (en arrière-plan, ne pas attendre)
+    Promise.all([
       sendVerificationEmail(email, emailCode),
       sendVerificationSMS(phone, phoneCode),
-    ]);
+    ]).catch(err => console.warn('⚠️ Erreur envoi codes:', err.message));
+
+    // Générer token et répondre immédiatement
+    const token = generateToken(user._id);
 
     res.status(201).json({
       success: true,
       message: 'Inscription réussie. Vérifiez votre email et WhatsApp.',
-      userId: user._id,
-      email: user.email,
+      token,
+      user: {
+        id: user._id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        email: user.email,
+        phone: user.phone,
+        phoneVerificationRequired: Boolean(client) || process.env.NODE_ENV !== 'production',
+      },
     });
   } catch (error) {
     console.error('❌ Erreur inscription:', error.message);
@@ -166,9 +184,9 @@ router.post('/verify-email', async (req, res) => {
     user.emailVerificationCode = null;
     await user.save();
 
-    res.json({ 
+    res.json({
       success: true,
-      message: 'Email vérifié avec succès' 
+      message: 'Email vérifié avec succès'
     });
   } catch (error) {
     res.status(500).json({ error: 'Erreur lors de la vérification' });
@@ -193,9 +211,9 @@ router.post('/verify-phone', async (req, res) => {
     user.phoneVerificationCode = null;
     await user.save();
 
-    res.json({ 
+    res.json({
       success: true,
-      message: 'Téléphone vérifié avec succès' 
+      message: 'Téléphone vérifié avec succès'
     });
   } catch (error) {
     res.status(500).json({ error: 'Erreur lors de la vérification' });
@@ -212,7 +230,7 @@ router.post('/login', async (req, res) => {
     }
 
     const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
-    if (!user) {
+    if (!user || !user.password) {
       return res.status(401).json({ error: 'Email ou mot de passe incorrect' });
     }
 
@@ -228,6 +246,7 @@ router.post('/login', async (req, res) => {
     const token = generateToken(user._id);
 
     res.json({
+      success: true,
       token,
       user: {
         id: user._id,

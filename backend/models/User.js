@@ -25,9 +25,16 @@ const userSchema = new mongoose.Schema({
   },
   password: {
     type: String,
-    required: [true, 'Le mot de passe est requis'],
     minlength: 6,
     select: false,
+  },
+  googleId: {
+    type: String,
+    sparse: true,
+  },
+  appleId: {
+    type: String,
+    sparse: true,
   },
   emailVerified: {
     type: Boolean,
@@ -41,12 +48,40 @@ const userSchema = new mongoose.Schema({
   phoneVerificationCode: String,
   role: {
     type: String,
-    enum: ['USER', 'ADMIN', 'DRIVER', 'OPERATOR'],
-    default: 'USER',
+    enum: ['ADMIN', 'MANAGER', 'OPERATOR', 'DRIVER', 'VIEWER', 'USER'],
+    default: 'VIEWER',
   },
+  permissions: [{
+    type: String,
+    enum: [
+      'view_dashboard',
+      'manage_vehicles',
+      'manage_drivers',
+      'manage_sessions',
+      'manage_routes',
+      'manage_alerts',
+      'manage_maintenance',
+      'manage_users',
+      'export_reports',
+      'view_analytics',
+      'manage_permissions',
+      'system_settings'
+    ]
+  }],
   company: String,
   jobTitle: String,
   avatar: String,
+  statut: {
+    type: String,
+    enum: ['actif', 'inactif', 'suspendu'],
+    default: 'actif'
+  },
+  dernier_login: Date,
+  deux_facteurs_activé: {
+    type: Boolean,
+    default: false
+  },
+  deux_facteurs_secret: String,
   preferences: {
     notifications: { type: Boolean, default: true },
     emailNotifications: { type: Boolean, default: true },
@@ -65,8 +100,8 @@ const userSchema = new mongoose.Schema({
 
 // Hash le mot de passe avant de sauvegarder
 userSchema.pre('save', async function(next) {
-  if (!this.isModified('password')) return next();
-  
+  if (!this.isModified('password') || !this.password) return next();
+
   try {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);

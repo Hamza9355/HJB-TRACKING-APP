@@ -1,66 +1,68 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import io from 'socket.io-client';
+import { WS_URL } from '../services/api';
 
-const SocketContext = createContext({
-  socket: null,
-  isConnected: false,
-  joinSession: () => {}
-});
+const SocketContext = createContext();
 
 export const useSocket = () => {
-  return useContext(SocketContext);
+  const context = useContext(SocketContext);
+  if (!context) {
+    console.warn('useSocket doit être utilisé dans SocketProvider');
+    return { socket: null, isConnected: false };
+  }
+  return context;
 };
 
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
+  const [token, setToken] = useState(() => localStorage.getItem('token'));
 
   useEffect(() => {
-    const socketUrl = process.env.REACT_APP_SOCKET_URL || 'http://localhost:5000';
-    const newSocket = io(socketUrl, {
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000,
-    });
-
-    newSocket.on('connect', () => {
-      console.log('🔌 Connecté au serveur Socket.IO');
-      setIsConnected(true);
-    });
-
-    newSocket.on('disconnect', () => {
-      console.log('🔌 Déconnecté du serveur Socket.IO');
-      setIsConnected(false);
-    });
-
-    newSocket.on('connect_error', (error) => {
-      console.error('❌ Erreur de connexion Socket.IO:', error);
-      setIsConnected(false);
-    });
-
-    setSocket(newSocket);
-
+    const refreshToken = () => setToken(localStorage.getItem('token'));
+    window.addEventListener('auth-state-changed', refreshToken);
+    window.addEventListener('storage', refreshToken);
     return () => {
-      newSocket.disconnect();
+      window.removeEventListener('auth-state-changed', refreshToken);
+      window.removeEventListener('storage', refreshToken);
     };
   }, []);
 
-  const joinSession = (sessionId) => {
-    if (socket && sessionId) {
-      socket.emit('join-session', sessionId);
+  useEffect(() => {
+    if (!token) {
+      setSocket(null);
+      setIsConnected(false);
+      return undefined;
     }
-  };
 
-  const value = {
-    socket,
-    isConnected,
-    joinSession,
-  };
+    const newSocket = io(WS_URL, {
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      reconnectionAttempts: 5,
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+
+    newSocket.on('connect', () => setIsConnected(true));
+    newSocket.on('disconnect', () => setIsConnected(false));
+    newSocket.on('connect_error', (error) => {
+      console.error('Erreur de connexion Socket.io:', error.message);
+      setIsConnected(false);
+    });
+    setSocket(newSocket);
+
+    return () => {
+      newSocket.close();
+      setIsConnected(false);
+    };
+  }, [token]);
 
   return (
-    <SocketContext.Provider value={value}>
+    <SocketContext.Provider value={{ socket, isConnected }}>
       {children}
     </SocketContext.Provider>
   );
 };
+
+export default SocketContext;

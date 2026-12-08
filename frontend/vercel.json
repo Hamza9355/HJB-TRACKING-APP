@@ -1,5 +1,11 @@
 {
   "buildCommand": "npm install && npm run build",
   "outputDirectory": "build",
-  "framework": "react"
+  "framework": "create-react-app",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
 }

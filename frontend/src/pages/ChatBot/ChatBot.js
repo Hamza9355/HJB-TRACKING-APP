@@ -1,13 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Container, Row, Col, Card, Form, Button, Badge } from 'react-bootstrap';
-import axios from 'axios';
+import { chatbotService } from '../../services/api';
 import './ChatBot.css';
 
 const ChatBot = () => {
   const [messages, setMessages] = useState([
     {
       id: 1,
-      text: 'Bonjour! 👋 Je suis HJB Assistant. Comment puis-je vous aider?',
+      text: 'Bonjour! 👋 Je suis l’assistant SFED-TRAKING. Comment puis-je vous aider?',
       sender: 'bot',
       timestamp: new Date(),
     },
@@ -31,7 +31,7 @@ const ChatBot = () => {
 
   const fetchBotInfo = async () => {
     try {
-      const response = await axios.get('http://localhost:5000/api/chatbot/info');
+      const response = await chatbotService.getInfo();
       setBotInfo(response.data);
     } catch (error) {
       console.error('Erreur lors de la récupération des infos du bot:', error);
@@ -55,9 +55,7 @@ const ChatBot = () => {
     setLoading(true);
 
     try {
-      const response = await axios.post('http://localhost:5000/api/chatbot/chat', {
-        message: inputValue,
-      });
+      const response = await chatbotService.sendMessage(inputValue);
 
       const botMessage = {
         id: messages.length + 2,
@@ -93,9 +91,7 @@ const ChatBot = () => {
     setLoading(true);
 
     try {
-      const response = await axios.post('http://localhost:5000/api/chatbot/chat', {
-        message: suggestion,
-      });
+      const response = await chatbotService.sendMessage(suggestion);
 
       const botMessage = {
         id: messages.length + 2,
@@ -114,8 +110,8 @@ const ChatBot = () => {
 
   const suggestions = [
     'Comment fonctionne le suivi?',
-    'Voir mes sessions',
-    'Ajouter un véhicule',
+    'Voir mes voitures',
+    'Analyser les alertes icCar',
     'Générer un rapport',
   ];
 
@@ -128,7 +124,7 @@ const ChatBot = () => {
               {/* Header */}
               <div className="chatbot-header p-4 border-bottom">
                 <h5 className="mb-0 fw-bold text-primary">
-                  🤖 HJB Assistant IA
+                  🤖 Assistant SFED-TRAKING
                 </h5>
                 <small className="text-muted">En ligne et prêt à aider</small>
               </div>

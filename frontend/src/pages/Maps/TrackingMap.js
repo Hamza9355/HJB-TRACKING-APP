@@ -1,489 +1,748 @@
-import React, { useState, useEffect } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle } from 'react-leaflet';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Circle, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import axios from 'axios';
-import toast from 'react-hot-toast';
-import { Container, Row, Col, Card, Button } from 'react-bootstrap';
-import GoogleMapsFreeComponent from '../../components/Maps/GoogleMapsFree';
-import WazeNavigation from '../../components/Maps/WazeNavigation';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Checkbox,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  TextField,
+  Typography
+} from '@mui/material';
+import { DirectionsCarOutlined, OpenInNewOutlined, RefreshOutlined } from '@mui/icons-material';
+import { iccarService, vehicleService } from '../../services/api';
+import { useSocket } from '../../context/SocketContext';
+import LoadingSpinner from '../../components/Common/LoadingSpinner';
+import 'leaflet/dist/leaflet.css';
 import './TrackingMap.css';
 
-// Custom marker icons based on status
-const createMarkerIcon = (color) => {
+const defaultCenter = [33.9716, -6.8498];
+const weekdays = [
+  { day: 1, label: 'Lun' },
+  { day: 2, label: 'Mar' },
+  { day: 3, label: 'Mer' },
+  { day: 4, label: 'Jeu' },
+  { day: 5, label: 'Ven' },
+  { day: 6, label: 'Sam' },
+  { day: 0, label: 'Dim' }
+];
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}[character]));
+
+const createVehicleIcon = (vehicle) => {
+  const registration = escapeHtml(vehicle.registration_number || 'Voiture');
+  const speed = vehicle.iccar?.speedKmh == null
+    ? 'Vitesse —'
+    : `${escapeHtml(vehicle.iccar.speedKmh)} km/h`;
+
   return L.divIcon({
-    className: 'custom-marker',
-    html: `
-      <div style="
-        background-color: ${color};
-        width: 30px;
-        height: 30px;
-        border-radius: 50%;
-        border: 3px solid white;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: bold;
-        color: white;
-        font-size: 16px;
-      ">
-        🚚
-      </div>
-    `,
-    iconSize: [30, 30],
-    className: 'leaflet-marker-custom'
+    className: 'iccar-live-marker-wrapper',
+    html: `<span class="iccar-live-marker"><span class="iccar-live-marker-car" aria-hidden="true">🚘</span><span class="iccar-live-marker-label"><strong>${registration}</strong><small>${speed}</small></span></span>`,
+    iconSize: [190, 48],
+    iconAnchor: [20, 24],
   });
 };
 
-// Helper function to get status color
+const getPosition = (vehicle) => {
+  const latitude = Number(vehicle.location?.latitude);
+  const longitude = Number(vehicle.location?.longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude === 0 && longitude === 0) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  return [latitude, longitude];
+};
+
+const MapViewport = ({ locatedVehicles, selectedVehicleId }) => {
+  const map = useMap();
+  const positionsKey = locatedVehicles
+    .map(({ vehicle, position }) => `${vehicle._id}:${position.join(',')}`)
+    .join('|');
+  const selectedPositionKey = locatedVehicles
+    .find(({ vehicle }) => vehicle._id === selectedVehicleId)?.position.join(',') || '';
+
+  useEffect(() => {
+    const positions = positionsKey
+      ? positionsKey.split('|').map((entry) => entry.split(':')[1].split(',').map(Number))
+      : [];
+    if (selectedPositionKey) {
+      const selectedPosition = selectedPositionKey.split(',').map(Number);
+      map.flyTo(selectedPosition, Math.max(map.getZoom(), 12), { duration: 0.4 });
+    } else if (positions.length > 1) {
+      map.fitBounds(L.latLngBounds(positions), {
+        padding: [40, 40],
+        maxZoom: 9,
+      });
+    } else if (positions.length === 1) {
+      map.setView(positions[0], 12);
+    }
+  }, [map, positionsKey, selectedPositionKey]);
+
+  return null;
+};
+
+const MapCenterPicker = ({ enabled, onPick }) => {
+  useMapEvents({
+    click(event) {
+      if (enabled) onPick(event.latlng);
+    }
+  });
+  return null;
+};
+
 const getStatusColor = (status) => {
-  return status === 'en_cours' ? '#ff6b6b' : '#51cf66';
+  const value = String(status || '').toLocaleLowerCase();
+  if (value.includes('ligne') || value.includes('connect')) return 'success';
+  if (value.includes('arrêt') || value.includes('arret')) return 'warning';
+  return 'default';
 };
 
 const TrackingMap = () => {
-  const [sessions, setSessions] = useState([]);
-  const [selectedSession, setSelectedSession] = useState(null);
-  const [mapType, setMapType] = useState('roadmap');
-  const [showStats, setShowStats] = useState(true);
+  const [vehicles, setVehicles] = useState([]);
+  const [selectedVehicleId, setSelectedVehicleId] = useState(null);
+  const [mapType, setMapType] = useState('satellite');
   const [loading, setLoading] = useState(true);
-  const [route, setRoute] = useState([]);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [geofenceDialogOpen, setGeofenceDialogOpen] = useState(false);
+  const [geofenceDraft, setGeofenceDraft] = useState(null);
+  const [pickingCenter, setPickingCenter] = useState(false);
+  const [savingGeofence, setSavingGeofence] = useState(false);
+  const [liveGeofenceAlert, setLiveGeofenceAlert] = useState(null);
+  const [monitoringDialogOpen, setMonitoringDialogOpen] = useState(false);
+  const [monitoringDraft, setMonitoringDraft] = useState(null);
+  const [savingMonitoring, setSavingMonitoring] = useState(false);
+  const { socket, isConnected } = useSocket();
 
-  const defaultCenter = [33.9716, 6.8498]; // Morocco
-
-  // Données d'exemple étendues
-  const mockSessions = [
-    {
-      id: '1',
-      vehicleId: 'TRUCK-001',
-      driverName: 'Ahmed Ben Ali',
-      status: 'en_cours',
-      location: { latitude: 33.9716, longitude: -6.8498 },
-      destination: 'Rabat',
-      weightLoaded: 250,
-      accuracy: 95,
-      speed: 65,
-      createdAt: new Date(),
-      route: [[33.9716, -6.8498], [34.0209, -6.8416], [34.0524, -6.8391]]
-    },
-    {
-      id: '2',
-      vehicleId: 'TRUCK-002',
-      driverName: 'Mohamed Hassan',
-      status: 'complétée',
-      location: { latitude: 34.0209, longitude: -6.8416 },
-      destination: 'Tanger',
-      weightLoaded: 180,
-      accuracy: 92,
-      speed: 0,
-      createdAt: new Date(),
-      route: [[34.0209, -6.8416]]
-    },
-    {
-      id: '3',
-      vehicleId: 'TRUCK-003',
-      driverName: 'Fatima Alaoui',
-      status: 'en_cours',
-      location: { latitude: 33.8547, longitude: -7.5898 },
-      destination: 'Essaouira',
-      weightLoaded: 320,
-      accuracy: 88,
-      speed: 72,
-      createdAt: new Date(),
-      route: [[33.8547, -7.5898], [31.5087, -8.7639]]
-    },
-    {
-      id: '4',
-      vehicleId: 'TRUCK-004',
-      driverName: 'Karim Benomar',
-      status: 'en_cours',
-      location: { latitude: 34.2676, longitude: -6.1381 },
-      destination: 'Fez',
-      weightLoaded: 210,
-      accuracy: 96,
-      speed: 58,
-      createdAt: new Date(),
-      route: [[34.2676, -6.1381], [34.0331, -5.0036]]
-    },
-    {
-      id: '5',
-      vehicleId: 'TRUCK-005',
-      driverName: 'Samir Moussa',
-      status: 'en_cours',
-      location: { latitude: 33.5731, longitude: -7.5898 },
-      destination: 'Marrakech',
-      weightLoaded: 290,
-      accuracy: 94,
-      speed: 85,
-      createdAt: new Date(),
-      route: [[33.5731, -7.5898], [31.6295, -8.0154]]
-    },
-    {
-      id: '6',
-      vehicleId: 'TRUCK-006',
-      driverName: 'Nadia Faridi',
-      status: 'complétée',
-      location: { latitude: 31.6295, longitude: -8.0154 },
-      destination: 'Agadir',
-      weightLoaded: 150,
-      accuracy: 91,
-      speed: 0,
-      createdAt: new Date(),
-      route: [[31.6295, -8.0154]]
-    },
-    {
-      id: '7',
-      vehicleId: 'TRUCK-007',
-      driverName: 'Hassan Bennani',
-      status: 'en_cours',
-      location: { latitude: 34.3316, longitude: -7.5898 },
-      destination: 'Oujda',
-      weightLoaded: 280,
-      accuracy: 93,
-      speed: 92,
-      createdAt: new Date(),
-      route: [[34.3316, -7.5898], [34.6839, -1.9375]]
-    },
-    {
-      id: '8',
-      vehicleId: 'TRUCK-008',
-      driverName: 'Amina Boutaleb',
-      status: 'en_cours',
-      location: { latitude: 35.7595, longitude: -5.8330 },
-      destination: 'Tétouan',
-      weightLoaded: 200,
-      accuracy: 97,
-      speed: 48,
-      createdAt: new Date(),
-      route: [[35.7595, -5.8330], [35.3001, -5.3675]]
+  const loadVehicles = useCallback(async () => {
+    try {
+      const [vehicleResponse, statusResponse] = await Promise.all([
+        vehicleService.getAll(),
+        iccarService.getStatus(),
+      ]);
+      setVehicles(Array.isArray(vehicleResponse.data) ? vehicleResponse.data : []);
+      setSyncStatus(statusResponse.data);
+      setError('');
+    } catch (requestError) {
+      console.error('Erreur lors du chargement des positions:', requestError);
+      setError('Impossible de charger les positions des voitures.');
+    } finally {
+      setLoading(false);
     }
-  ];
-
-  // Fetch sessions
-  useEffect(() => {
-    fetchSessions();
-    const interval = setInterval(fetchSessions, 5000);
-    return () => clearInterval(interval);
   }, []);
 
-  const fetchSessions = async () => {
+  useEffect(() => {
+    loadVehicles();
+  }, [loadVehicles]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    socket.on('iccar-telemetry-updated', loadVehicles);
+    socket.on('vehicle-updated', loadVehicles);
+    socket.on('vehicle-added', loadVehicles);
+    const handleSyncCompleted = (status) => {
+      setSyncStatus(status);
+      setVehicles((current) => current.map((vehicle) => (
+        vehicle.iccar
+          ? { ...vehicle, iccar: { ...vehicle.iccar, lastSyncedAt: status.lastSyncAt } }
+          : vehicle
+      )));
+    };
+    const handleNewAlert = (alert) => {
+      if (alert.ruleCode === 'ICCAR_GEOFENCE_EXIT') setLiveGeofenceAlert(alert);
+    };
+    const handleAlertUpdated = (alert) => {
+      if (alert.ruleCode === 'ICCAR_GEOFENCE_EXIT' && alert.résolu) {
+        setLiveGeofenceAlert((current) => (
+          current?._id === alert._id ? null : current
+        ));
+      }
+    };
+    socket.on('iccar-sync-completed', handleSyncCompleted);
+    socket.on('new_alert', handleNewAlert);
+    socket.on('alert-updated', handleAlertUpdated);
+    return () => {
+      socket.off('iccar-telemetry-updated', loadVehicles);
+      socket.off('vehicle-updated', loadVehicles);
+      socket.off('vehicle-added', loadVehicles);
+      socket.off('iccar-sync-completed', handleSyncCompleted);
+      socket.off('new_alert', handleNewAlert);
+      socket.off('alert-updated', handleAlertUpdated);
+    };
+  }, [socket, loadVehicles]);
+
+  useEffect(() => {
+    if (isConnected) return undefined;
+    const refreshTimer = window.setInterval(loadVehicles, 1000);
+    return () => window.clearInterval(refreshTimer);
+  }, [isConnected, loadVehicles]);
+
+  const locatedVehicles = useMemo(() => vehicles
+    .map((vehicle) => ({ vehicle, position: getPosition(vehicle) }))
+    .filter(({ position }) => position), [vehicles]);
+  const selectedVehicle = vehicles.find((vehicle) => vehicle._id === selectedVehicleId);
+  const selectedPosition = selectedVehicle ? getPosition(selectedVehicle) : null;
+  const selectedGeofence = selectedVehicle?.geofence;
+  const geofenceDraftIsValid = geofenceDraft &&
+    geofenceDraft.latitude !== '' &&
+    geofenceDraft.longitude !== '' &&
+    geofenceDraft.radiusKm !== '' &&
+    Number.isFinite(Number(geofenceDraft.latitude)) &&
+    Number.isFinite(Number(geofenceDraft.longitude)) &&
+    Number.isFinite(Number(geofenceDraft.radiusKm)) &&
+    Number(geofenceDraft.latitude) >= -90 &&
+    Number(geofenceDraft.latitude) <= 90 &&
+    Number(geofenceDraft.longitude) >= -180 &&
+    Number(geofenceDraft.longitude) <= 180 &&
+    Number(geofenceDraft.radiusKm) >= 0.1 &&
+    Number(geofenceDraft.radiusKm) <= 1000;
+  const monitoringDraftIsValid = monitoringDraft &&
+    Number.isInteger(Number(monitoringDraft.speedLimitKmh)) &&
+    Number(monitoringDraft.speedLimitKmh) >= 20 &&
+    Number(monitoringDraft.speedLimitKmh) <= 200 &&
+    Number.isInteger(Number(monitoringDraft.idleAlertMinutes)) &&
+    Number(monitoringDraft.idleAlertMinutes) >= 1 &&
+    Number(monitoringDraft.idleAlertMinutes) <= 240 &&
+    Number.isInteger(Number(monitoringDraft.connectionAlertMinutes)) &&
+    Number(monitoringDraft.connectionAlertMinutes) >= 1 &&
+    Number(monitoringDraft.connectionAlertMinutes) <= 1440 &&
+    Array.isArray(monitoringDraft.allowedDays) &&
+    (monitoringDraft.allowedDays.length === 0 || (
+      monitoringDraft.allowedStartTime !== monitoringDraft.allowedEndTime &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(monitoringDraft.allowedStartTime) &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(monitoringDraft.allowedEndTime)
+    ));
+  const syncAgeSeconds = syncStatus?.lastSyncAt
+    ? Math.max(0, Math.floor((Date.now() - new Date(syncStatus.lastSyncAt).getTime()) / 1000))
+    : null;
+  const isCollectorConnected = syncStatus?.status === 'connected' &&
+    syncAgeSeconds <= (syncStatus.staleAfterSeconds || 15);
+  const tileUrl = mapType === 'satellite'
+    ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+    : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const attribution = mapType === 'satellite'
+    ? 'Tiles &copy; Esri'
+    : '&copy; OpenStreetMap contributors';
+
+  const openGeofenceDialog = () => {
+    if (!selectedVehicle) return;
+    setError('');
+    setSuccess('');
+    setGeofenceDraft({
+      name: selectedGeofence?.name || `Zone ${selectedVehicle.registration_number}`,
+      latitude: String(selectedGeofence?.latitude ?? selectedPosition?.[0] ?? ''),
+      longitude: String(selectedGeofence?.longitude ?? selectedPosition?.[1] ?? ''),
+      radiusKm: String(selectedGeofence?.radiusKm ?? 5)
+    });
+    setGeofenceDialogOpen(true);
+  };
+
+  const openMonitoringDialog = () => {
+    if (!selectedVehicle) return;
+    const rules = selectedVehicle.monitoring || {};
+    setMonitoringDraft({
+      speedLimitKmh: String(rules.speedLimitKmh ?? 100),
+      idleAlertMinutes: String(rules.idleAlertMinutes ?? 10),
+      connectionAlertMinutes: String(rules.connectionAlertMinutes ?? 5),
+      allowedDays: Array.isArray(rules.allowedDays) ? rules.allowedDays : [],
+      allowedStartTime: rules.allowedStartTime || '08:00',
+      allowedEndTime: rules.allowedEndTime || '18:00'
+    });
+    setMonitoringDialogOpen(true);
+  };
+
+  const saveMonitoring = async () => {
+    if (!selectedVehicle || !monitoringDraftIsValid) return;
+    setSavingMonitoring(true);
+    setError('');
+    setSuccess('');
     try {
-      const response = await axios.get('http://localhost:5000/api/sessions');
-      const data = response.data;
-      // S'assurer que c'est un tableau
-      setSessions(Array.isArray(data) ? data : mockSessions);
-      setLoading(false);
-    } catch (error) {
-      console.error('Erreur chargement sessions:', error);
-      // Utiliser les données d'exemple en cas d'erreur
-      setSessions(mockSessions);
-      setLoading(false);
+      const response = await iccarService.saveMonitoring(selectedVehicle._id, {
+        speedLimitKmh: Number(monitoringDraft.speedLimitKmh),
+        idleAlertMinutes: Number(monitoringDraft.idleAlertMinutes),
+        connectionAlertMinutes: Number(monitoringDraft.connectionAlertMinutes),
+        allowedDays: monitoringDraft.allowedDays,
+        allowedStartTime: monitoringDraft.allowedStartTime,
+        allowedEndTime: monitoringDraft.allowedEndTime
+      });
+      const updatedVehicle = response.data?.vehicle;
+      if (!updatedVehicle) throw new Error('Réponse de sauvegarde des règles invalide.');
+      setVehicles((current) => current.map((vehicle) => (
+        vehicle._id === updatedVehicle._id ? updatedVehicle : vehicle
+      )));
+      setMonitoringDialogOpen(false);
+      setSuccess(`Règles de surveillance enregistrées pour ${updatedVehicle.registration_number}.`);
+    } catch (requestError) {
+      console.error('Erreur lors de l’enregistrement des règles:', requestError);
+      setError(requestError.response?.data?.error || requestError.message);
+    } finally {
+      setSavingMonitoring(false);
     }
   };
 
-  // Get status color
-  const getStatusColor = (status) => {
-    switch (status?.toLowerCase()) {
-      case 'en_cours':
-        return '#10b981'; // Green
-      case 'complétée':
-        return '#3b82f6'; // Blue
-      case 'annulée':
-        return '#ef4444'; // Red
-      default:
-        return '#6b7280'; // Gray
+  const handleCenterPicked = (coordinates) => {
+    setGeofenceDraft((current) => ({
+      ...current,
+      latitude: coordinates.lat.toFixed(6),
+      longitude: coordinates.lng.toFixed(6)
+    }));
+    setPickingCenter(false);
+    setGeofenceDialogOpen(true);
+    setSuccess('Centre du périmètre sélectionné sur la carte.');
+  };
+
+  const saveGeofence = async () => {
+    if (!selectedVehicle || !geofenceDraftIsValid) return;
+    setSavingGeofence(true);
+    setError('');
+    setSuccess('');
+    try {
+      const response = await iccarService.saveGeofence(selectedVehicle._id, {
+        name: geofenceDraft.name.trim(),
+        latitude: Number(geofenceDraft.latitude),
+        longitude: Number(geofenceDraft.longitude),
+        radiusKm: Number(geofenceDraft.radiusKm)
+      });
+      const updatedVehicle = response.data?.vehicle;
+      if (!updatedVehicle) throw new Error('Réponse de sauvegarde du périmètre invalide.');
+      setVehicles((current) => current.map((vehicle) => (
+        vehicle._id === updatedVehicle._id ? updatedVehicle : vehicle
+      )));
+      setGeofenceDialogOpen(false);
+      setPickingCenter(false);
+      setSuccess(`Périmètre enregistré pour ${updatedVehicle.registration_number}.`);
+    } catch (requestError) {
+      console.error('Erreur lors de l’enregistrement du périmètre:', requestError);
+      setError(requestError.response?.data?.error || requestError.message);
+    } finally {
+      setSavingGeofence(false);
     }
   };
 
-  // Handle session selection - generate mock route
-  const handleSessionSelect = (session) => {
-    setSelectedSession(session);
-    // Generate mock route points
-    const lat = session.location?.latitude || 33.9716;
-    const lng = session.location?.longitude || 6.8498;
-    
-    // Create waypoints for the route
-    const mockRoute = [
-      [33.5731, -7.5898], // Starting point
-      [lat, lng],         // Ending point
-      [lat + 0.1, lng + 0.1], // Additional waypoint
-    ];
-    setRoute(mockRoute);
+  const removeGeofence = async () => {
+    if (!selectedVehicle || !selectedGeofence) return;
+    setSavingGeofence(true);
+    setError('');
+    setSuccess('');
+    try {
+      const response = await iccarService.removeGeofence(selectedVehicle._id);
+      const updatedVehicle = response.data?.vehicle;
+      if (!updatedVehicle) throw new Error('Réponse de suppression du périmètre invalide.');
+      setVehicles((current) => current.map((vehicle) => (
+        vehicle._id === updatedVehicle._id ? updatedVehicle : vehicle
+      )));
+      setSuccess(`Périmètre supprimé pour ${updatedVehicle.registration_number}.`);
+    } catch (requestError) {
+      console.error('Erreur lors de la suppression du périmètre:', requestError);
+      setError(requestError.response?.data?.error || requestError.message);
+    } finally {
+      setSavingGeofence(false);
+    }
   };
 
-  // Open in external maps
-  const openInGoogleMaps = (lat, lng) => {
-    window.open(`https://maps.google.com/?q=${lat},${lng}`, '_blank');
-  };
-
-  const openInWaze = (lat, lng) => {
-    window.open(`https://waze.com/ul?ll=${lat},${lng}&navigate=yes`, '_blank');
-  };
-
-  if (loading) {
-    return (
-      <div className="d-flex justify-content-center align-items-center" style={{ height: '100vh' }}>
-        <div className="spinner-border text-primary" role="status">
-          <span className="visually-hidden">Chargement...</span>
-        </div>
-      </div>
-    );
-  }
+  if (loading) return <LoadingSpinner />;
 
   return (
-    <Container fluid className="tracking-map-container p-3">
-      <Row className="mb-3">
-        <Col md={8}>
-          <h2 className="mb-3">📍 Suivi en Temps Réel</h2>
-        </Col>
-        <Col md={4} className="text-end">
-          <Button
-            variant={mapType === 'roadmap' ? 'primary' : 'outline-primary'}
-            size="sm"
-            onClick={() => setMapType('roadmap')}
-            className="me-2"
-          >
-            Route
+    <Box className="page-container">
+      <Box className="page-heading">
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700 }}>Carte en temps réel</Typography>
+          <Typography color="text.secondary">
+            Positions fournies par icCar · {locatedVehicles.length}/{vehicles.length} voiture(s) localisée(s)
+            {syncAgeSeconds !== null ? ` · synchronisée il y a ${syncAgeSeconds} s` : ''}
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          <Chip
+            size="small"
+            label={isCollectorConnected ? 'icCar en direct' : 'icCar hors ligne'}
+            color={isCollectorConnected ? 'success' : 'warning'}
+          />
+          <Chip
+            size="small"
+            label={isConnected ? 'Socket temps réel' : 'Actualisation API · 1 s'}
+            color={isConnected ? 'success' : 'default'}
+            variant={isConnected ? 'filled' : 'outlined'}
+          />
+          <Button variant={mapType === 'road' ? 'contained' : 'outlined'} onClick={() => setMapType('road')}>
+            Plan
           </Button>
-          <Button
-            variant={mapType === 'satellite' ? 'primary' : 'outline-primary'}
-            size="sm"
-            onClick={() => setMapType('satellite')}
-            className="me-2"
-          >
+          <Button variant={mapType === 'satellite' ? 'contained' : 'outlined'} onClick={() => setMapType('satellite')}>
             Satellite
           </Button>
-          <Button
-            variant={showStats ? 'info' : 'outline-info'}
-            size="sm"
-            onClick={() => setShowStats(!showStats)}
-          >
-            {showStats ? '👁️ Masquer' : '👁️ Afficher'}
+          <Button variant="outlined" startIcon={<RefreshOutlined />} onClick={loadVehicles}>
+            Actualiser
           </Button>
-        </Col>
-      </Row>
+        </Box>
+      </Box>
 
-      <Row className="h-100">
-        <Col md={8} className="mb-3">
-          <div className="leaflet-container-wrapper">
-            <MapContainer
-              center={defaultCenter}
-              zoom={10}
-              style={{ width: '100%', height: 'calc(100vh - 150px)', borderRadius: '10px' }}
-            >
-              {/* Tile Layer - OpenStreetMap */}
-              <TileLayer
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              />
+      {error && <Card className="content-card"><CardContent sx={{ color: 'error.main' }}>{error}</CardContent></Card>}
+      {liveGeofenceAlert && (
+        <Alert severity="error" onClose={() => setLiveGeofenceAlert(null)}>
+          {liveGeofenceAlert.titre} — {liveGeofenceAlert.description}
+        </Alert>
+      )}
+      {success && <Alert severity="success" onClose={() => setSuccess('')}>{success}</Alert>}
+      {pickingCenter && (
+        <Alert
+          severity="info"
+          action={<Button color="inherit" size="small" onClick={() => setPickingCenter(false)}>Annuler</Button>}
+        >
+          Cliquez sur la carte pour choisir le centre de la zone de {selectedVehicle?.registration_number}.
+        </Alert>
+      )}
 
-              {/* Display all markers */}
-              {sessions.map((session, index) => {
-                const lat = session.location?.latitude || 33.9716;
-                const lng = session.location?.longitude || 6.8498;
-                const color = getStatusColor(session.status);
-
-                return (
-                  <React.Fragment key={index}>
-                    {/* Radius Circle */}
-                    <Circle
-                      center={[lat, lng]}
-                      radius={500}
-                      pathOptions={{
-                        fillColor: color,
-                        fillOpacity: 0.1,
-                        color: color,
-                        opacity: 0.5,
-                        weight: 1,
-                      }}
-                    />
-
-                    {/* Marker */}
-                    <Marker
-                      position={[lat, lng]}
-                      icon={createMarkerIcon(color)}
-                      eventHandlers={{
-                        click: () => handleSessionSelect(session),
-                      }}
-                    >
-                      <Popup>
-                        <div className="map-popup" style={{ minWidth: '250px' }}>
-                          <h6 className="mb-2" style={{ color: '#1a237e', fontWeight: 'bold' }}>🚚 {session.vehicleId}</h6>
-                          <hr className="my-2" />
-                          <p className="mb-1">
-                            <small><strong>Chauffeur:</strong> {session.driverName || 'N/A'}</small>
-                          </p>
-                          <p className="mb-1">
-                            <small><strong>Destination:</strong> {session.destination || 'N/A'}</small>
-                          </p>
-                          <p className="mb-1">
-                            <small><strong>Statut:</strong> <span style={{ color: getStatusColor(session.status), fontWeight: 'bold' }}>{session.status}</span></small>
-                          </p>
-                          <p className="mb-1">
-                            <small><strong>Vitesse:</strong> {session.speed || 0} km/h</small>
-                          </p>
-                          <p className="mb-1">
-                            <small><strong>Poids:</strong> {session.weightLoaded} kg</small>
-                          </p>
-                          <p className="mb-1">
-                            <small><strong>Précision GPS:</strong> {session.accuracy}%</small>
-                          </p>
-                          <p className="mb-2">
-                            <small><strong>Date:</strong> {new Date(session.createdAt).toLocaleDateString()}</small>
-                          </p>
-                          <div className="popup-buttons mt-3">
-                            <div className="mb-2">
-                              <Button
-                                size="sm"
-                                style={{ backgroundColor: '#EA4335', border: 'none' }}
-                                className="me-2 text-white w-100 mb-2"
-                                onClick={() => openInGoogleMaps(lat, lng)}
-                              >
-                                🔴 Google Maps
-                              </Button>
-                            </div>
-                            <div>
-                              <Button
-                                size="sm"
-                                style={{ backgroundColor: '#6FCE5A', border: 'none' }}
-                                className="text-white w-100"
-                                onClick={() => openInWaze(lat, lng)}
-                              >
-                                🟢 Waze Navigation
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      </Popup>
-                    </Marker>
-                    
-                    {/* Display route polyline for this vehicle */}
-                    {session.route && session.route.length > 0 && (
-                      <Polyline
-                        positions={session.route}
-                        pathOptions={{
-                          color: getStatusColor(session.status),
-                          opacity: session.status === 'en_cours' ? 0.8 : 0.4,
-                          weight: 3,
-                          dashArray: session.status === 'complétée' ? '5, 5' : undefined,
-                        }}
-                      />
+      <Box className="fleet-map-layout">
+        <Card className="content-card map-vehicle-list">
+          <CardContent>
+            <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
+              Véhicules ({vehicles.length})
+            </Typography>
+            {vehicles.length === 0 ? (
+              <div className="empty-state">Aucune voiture enregistrée.</div>
+            ) : vehicles.map((vehicle) => {
+              const position = getPosition(vehicle);
+              const isSelected = selectedVehicle?._id === vehicle._id;
+              const status = vehicle.iccar?.status || 'En attente';
+              return (
+                <button
+                  type="button"
+                  key={vehicle._id}
+                  className={`map-vehicle-row ${isSelected ? 'selected' : ''}`}
+                  onClick={() => setSelectedVehicleId(vehicle._id)}
+                >
+                  <span className="map-car-icon"><DirectionsCarOutlined /></span>
+                  <span className="map-vehicle-info">
+                    <strong>{vehicle.registration_number}</strong>
+                    <small>
+                      {vehicle.iccar?.speedKmh == null ? '—' : `${vehicle.iccar.speedKmh} km/h`}
+                      {' · '}
+                      {position ? status : 'Sans position GPS'}
+                    </small>
+                    <small>
+                      Carburant {vehicle.iccar?.fuelPercent == null ? '—' : `${vehicle.iccar.fuelPercent}%`}
+                      {' · '}
+                      Odomètre {vehicle.iccar?.odometerKm == null ? '—' : `${vehicle.iccar.odometerKm} km`}
+                    </small>
+                    {vehicle.geofence && (
+                      <>
+                        <small>Zone : {vehicle.geofence.name} · rayon {vehicle.geofence.radiusKm} km</small>
+                        <small className={vehicle.geofence.isOutside ? 'geofence-outside' : ''}>
+                          {vehicle.geofence.isOutside ? 'Alerte hors périmètre' : 'Surveillance du périmètre active'}
+                        </small>
+                      </>
                     )}
-                  </React.Fragment>
-                );
-              })}
-
-              {/* Display route if session selected */}
-              {selectedSession && route.length > 0 && (
-                <Polyline
-                  positions={route}
-                  pathOptions={{
-                    color: '#1a237e',
-                    opacity: 0.7,
-                    weight: 3,
-                  }}
-                />
-              )}
-            </MapContainer>
-          </div>
-        </Col>
-
-        {/* Stats Sidebar */}
-        {showStats && (
-          <Col md={4}>
-            <Card className="mb-3 stats-card">
-              <Card.Header className="bg-gradient">
-                <Card.Title className="mb-0">📊 Statistiques</Card.Title>
-              </Card.Header>
-              <Card.Body>
-                <Row className="text-center mb-3">
-                  <Col xs={6}>
-                    <div className="stat-box">
-                      <h4 className="stat-number">{sessions.length}</h4>
-                      <p className="stat-label">Sessions</p>
-                    </div>
-                  </Col>
-                  <Col xs={6}>
-                    <div className="stat-box">
-                      <h4 className="stat-number">
-                        {sessions.filter(s => s.status === 'en_cours').length}
-                      </h4>
-                      <p className="stat-label">En cours</p>
-                    </div>
-                  </Col>
-                </Row>
-                <Row className="text-center">
-                  <Col xs={6}>
-                    <div className="stat-box">
-                      <h4 className="stat-number">
-                        {sessions.reduce((sum, s) => sum + (s.weightLoaded || 0), 0)} kg
-                      </h4>
-                      <p className="stat-label">Poids Total</p>
-                    </div>
-                  </Col>
-                  <Col xs={6}>
-                    <div className="stat-box">
-                      <h4 className="stat-number">
-                        {Math.round(sessions.reduce((sum, s) => sum + (s.accuracy || 0), 0) / (sessions.length || 1))}%
-                      </h4>
-                      <p className="stat-label">Précision Moy</p>
-                    </div>
-                  </Col>
-                </Row>
-              </Card.Body>
-            </Card>
-
-            {/* Sessions List */}
-            <Card className="sessions-list">
-              <Card.Header className="bg-gradient">
-                <Card.Title className="mb-0">📋 Sessions Actives</Card.Title>
-              </Card.Header>
-              <Card.Body className="p-0">
-                <div className="sessions-scroll">
-                  {sessions.length === 0 ? (
-                    <div className="p-3 text-center text-muted">
-                      <p>Aucune session</p>
-                    </div>
-                  ) : (
-                    sessions.map((session) => (
-                      <div
-                        key={session.id}
-                        className={`session-item ${selectedSession?.id === session.id ? 'active' : ''}`}
-                        onClick={() => handleSessionSelect(session)}
-                        style={{
-                          borderLeftColor: getStatusColor(session.status),
-                        }}
-                      >
-                        <div className="d-flex justify-content-between align-items-start">
-                          <div>
-                            <p className="mb-1 fw-bold">🚚 {session.vehicleId}</p>
-                            <small className="text-muted">
-                              {new Date(session.createdAt).toLocaleDateString()}
-                            </small>
-                          </div>
-                          <span
-                            className="badge"
-                            style={{
-                              backgroundColor: getStatusColor(session.status),
-                            }}
-                          >
-                            {session.status}
-                          </span>
-                        </div>
-                        <p className="mb-0 mt-2">
-                          <small>
-                            <strong>{session.weightLoaded} kg</strong> | Acc: {session.accuracy}%
-                          </small>
-                        </p>
-                      </div>
-                    ))
+                  </span>
+                  <Chip size="small" color={getStatusColor(status)} label={status} />
+                </button>
+              );
+            })}
+            {selectedVehicle && (
+              <Box className="map-selected-details">
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  {selectedVehicle.registration_number} · Données icCar
+                </Typography>
+                <Typography variant="body2">
+                  État : {selectedVehicle.iccar?.status || '—'}
+                </Typography>
+                <Typography variant="body2">
+                  Vitesse : {selectedVehicle.iccar?.speedKmh == null ? '—' : `${selectedVehicle.iccar.speedKmh} km/h`}
+                </Typography>
+                <Typography variant="body2">
+                  Carburant : {selectedVehicle.iccar?.fuelPercent == null ? 'Non transmis' : `${selectedVehicle.iccar.fuelPercent} %`}
+                </Typography>
+                <Typography variant="body2">
+                  Quantité : {selectedVehicle.iccar?.fuelQuantity == null ? '—' : `${selectedVehicle.iccar.fuelQuantity} L`}
+                </Typography>
+                <Typography variant="body2">
+                  Prix carburant : {selectedVehicle.iccar?.fuelPrice == null ? '—' : selectedVehicle.iccar.fuelPrice}
+                </Typography>
+                <Typography variant="body2">
+                  Distance : {selectedVehicle.iccar?.distanceKm == null ? '—' : `${selectedVehicle.iccar.distanceKm} km`}
+                </Typography>
+                <Typography variant="body2">
+                  Odomètre : {selectedVehicle.iccar?.odometerKm == null ? '—' : `${selectedVehicle.iccar.odometerKm} km`}
+                </Typography>
+                <Typography variant="body2">
+                  Moteur : {selectedVehicle.iccar?.engineOn == null
+                    ? '—'
+                    : selectedVehicle.iccar.engineOn ? 'Allumé' : 'Éteint'}
+                </Typography>
+                {selectedPosition && (
+                  <Typography variant="body2">
+                    Position : {selectedPosition[0]}, {selectedPosition[1]}
+                  </Typography>
+                )}
+                <Typography variant="caption">
+                  Donnée reçue : {selectedVehicle.iccar?.lastConnectedAt
+                    ? new Date(selectedVehicle.iccar.lastConnectedAt).toLocaleString()
+                    : 'date indisponible'}
+                </Typography>
+                <Typography variant="body2">
+                  Zone autorisée : {selectedGeofence
+                    ? `${selectedGeofence.name} · rayon ${selectedGeofence.radiusKm} km, alerte au-delà de ${selectedGeofence.radiusKm + 10} km`
+                    : 'Aucune zone configurée'}
+                </Typography>
+                <Typography variant="body2">
+                  Vitesse max : {selectedVehicle.monitoring?.speedLimitKmh ?? 100} km/h ·
+                  ralenti : {selectedVehicle.monitoring?.idleAlertMinutes ?? 10} min ·
+                  perte icCar : {selectedVehicle.monitoring?.connectionAlertMinutes ?? 5} min
+                </Typography>
+                {selectedVehicle.monitoring?.allowedDays?.length > 0 && (
+                  <Typography variant="body2">
+                    Horaires surveillés : {selectedVehicle.monitoring.allowedStartTime}–{selectedVehicle.monitoring.allowedEndTime}
+                  </Typography>
+                )}
+                {selectedGeofence?.isOutside && (
+                  <Chip size="small" color="error" label="Alerte de sortie active" />
+                )}
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                  <Button size="small" variant="outlined" onClick={openGeofenceDialog} disabled={savingGeofence}>
+                    {selectedGeofence ? 'Modifier le périmètre' : 'Définir un périmètre'}
+                  </Button>
+                  {selectedGeofence && (
+                    <Button size="small" color="error" onClick={removeGeofence} disabled={savingGeofence}>
+                      Supprimer le périmètre
+                    </Button>
                   )}
-                </div>
-              </Card.Body>
-            </Card>
-          </Col>
-        )}
-      </Row>
-    </Container>
+                  <Button size="small" variant="outlined" onClick={openMonitoringDialog}>
+                    Règles d’alerte
+                  </Button>
+                </Box>
+                {selectedPosition && (
+                  <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
+                    <Button
+                      size="small"
+                      endIcon={<OpenInNewOutlined />}
+                      href={`https://www.google.com/maps?q=${selectedPosition.join(',')}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Google Maps
+                    </Button>
+                    <Button
+                      size="small"
+                      href={`https://waze.com/ul?ll=${selectedPosition.join(',')}&navigate=yes`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Waze
+                    </Button>
+                  </Box>
+                )}
+              </Box>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="content-card map-card">
+          <MapContainer
+            center={locatedVehicles[0]?.position || defaultCenter}
+            zoom={6}
+            scrollWheelZoom
+            className={pickingCenter ? 'geofence-map-picking' : ''}
+          >
+            <TileLayer url={tileUrl} attribution={attribution} />
+            <MapViewport locatedVehicles={locatedVehicles} selectedVehicleId={selectedVehicleId} />
+            <MapCenterPicker enabled={pickingCenter} onPick={handleCenterPicked} />
+            {selectedGeofence && (
+              <>
+                <Circle
+                  center={[selectedGeofence.latitude, selectedGeofence.longitude]}
+                  radius={selectedGeofence.radiusKm * 1000}
+                  pathOptions={{ color: '#1565c0', fillColor: '#42a5f5', fillOpacity: 0.12 }}
+                  interactive={false}
+                />
+                <Circle
+                  center={[selectedGeofence.latitude, selectedGeofence.longitude]}
+                  radius={(selectedGeofence.radiusKm + 10) * 1000}
+                  pathOptions={{ color: '#d32f2f', fillOpacity: 0, dashArray: '8 8' }}
+                  interactive={false}
+                />
+              </>
+            )}
+            {pickingCenter && geofenceDraft?.latitude !== '' && geofenceDraft?.longitude !== '' && (
+              <Circle
+                center={[Number(geofenceDraft.latitude), Number(geofenceDraft.longitude)]}
+                radius={Number(geofenceDraft.radiusKm || 5) * 1000}
+                pathOptions={{ color: '#6a1b9a', fillColor: '#ab47bc', fillOpacity: 0.1 }}
+                interactive={false}
+              />
+            )}
+            {locatedVehicles.map(({ vehicle, position }) => (
+              <Marker
+                key={vehicle._id}
+                position={position}
+                icon={createVehicleIcon(vehicle)}
+                eventHandlers={{ click: () => setSelectedVehicleId(vehicle._id) }}
+              >
+                <Popup>
+                  <strong>{vehicle.registration_number}</strong>
+                  <br />
+                  {[vehicle.manufacturer, vehicle.model].filter(Boolean).join(' ')}
+                  <br />
+                  {vehicle.iccar?.speedKmh == null ? 'Vitesse inconnue' : `${vehicle.iccar.speedKmh} km/h`}
+                  <br />
+                  {vehicle.iccar?.status || 'État inconnu'}
+                </Popup>
+              </Marker>
+            ))}
+          </MapContainer>
+          {locatedVehicles.length === 0 && (
+            <div className="map-empty-overlay">
+              <DirectionsCarOutlined />
+              <strong>Aucune position disponible</strong>
+              <span>Les voitures apparaîtront ici après réception des coordonnées icCar.</span>
+            </div>
+          )}
+        </Card>
+      </Box>
+
+      <Dialog
+        open={geofenceDialogOpen}
+        onClose={() => !savingGeofence && setGeofenceDialogOpen(false)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>Zone autorisée — {selectedVehicle?.registration_number}</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '12px !important' }}>
+            <Typography variant="body2" color="text.secondary">
+              Définissez un centre sur la carte et un rayon autorisé. Une alerte partira seulement si la voiture dépasse ce rayon de plus de 10 km.
+            </Typography>
+            <TextField
+              label="Nom du lieu"
+              value={geofenceDraft?.name || ''}
+              onChange={(event) => setGeofenceDraft((current) => ({ ...current, name: event.target.value }))}
+              inputProps={{ maxLength: 100 }}
+              fullWidth
+            />
+            <TextField
+              label="Rayon autorisé (km)"
+              type="number"
+              value={geofenceDraft?.radiusKm || ''}
+              onChange={(event) => setGeofenceDraft((current) => ({ ...current, radiusKm: event.target.value }))}
+              inputProps={{ min: 0.1, max: 1000, step: 0.1 }}
+              helperText={
+                geofenceDraft?.radiusKm && Number(geofenceDraft.radiusKm) > 0
+                  ? `Alerte au-delà de ${(Number(geofenceDraft.radiusKm) + 10).toFixed(1)} km du centre.`
+                  : 'Rayon entre 0,1 et 1000 km.'
+              }
+              fullWidth
+            />
+            <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+              <TextField label="Latitude du centre" value={geofenceDraft?.latitude || ''} InputProps={{ readOnly: true }} />
+              <TextField label="Longitude du centre" value={geofenceDraft?.longitude || ''} InputProps={{ readOnly: true }} />
+            </Box>
+            <Button
+              variant="outlined"
+              onClick={() => {
+                setGeofenceDialogOpen(false);
+                setPickingCenter(true);
+              }}
+            >
+              Choisir le centre sur la carte
+            </Button>
+        </DialogContent>
+        <DialogActions>
+            <Button onClick={() => setGeofenceDialogOpen(false)} disabled={savingGeofence}>Annuler</Button>
+            <Button onClick={saveGeofence} variant="contained" disabled={savingGeofence || !geofenceDraftIsValid}>
+              {savingGeofence ? 'Enregistrement…' : 'Enregistrer la zone'}
+            </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog
+        open={monitoringDialogOpen}
+        onClose={() => !savingMonitoring && setMonitoringDialogOpen(false)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>Règles de surveillance — {selectedVehicle?.registration_number}</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '12px !important' }}>
+          <Typography variant="body2" color="text.secondary">
+            Les alertes d’horaires restent inactives tant qu’aucun jour n’est sélectionné. Les heures sont interprétées en heure du Maroc.
+          </Typography>
+          <TextField
+            label="Limite de vitesse (km/h)"
+            type="number"
+            value={monitoringDraft?.speedLimitKmh || ''}
+            onChange={(event) => setMonitoringDraft((current) => ({ ...current, speedLimitKmh: event.target.value }))}
+            inputProps={{ min: 20, max: 200, step: 1 }}
+            helperText="Valeur initiale : 100 km/h. Alerte dès dépassement sur une mesure icCar fraîche."
+          />
+          <TextField
+            label="Alerte moteur au ralenti (minutes)"
+            type="number"
+            value={monitoringDraft?.idleAlertMinutes || ''}
+            onChange={(event) => setMonitoringDraft((current) => ({ ...current, idleAlertMinutes: event.target.value }))}
+            inputProps={{ min: 1, max: 240, step: 1 }}
+          />
+          <TextField
+            label="Alerte si icCar ne répond plus (minutes)"
+            type="number"
+            value={monitoringDraft?.connectionAlertMinutes || ''}
+            onChange={(event) => setMonitoringDraft((current) => ({ ...current, connectionAlertMinutes: event.target.value }))}
+            inputProps={{ min: 1, max: 1440, step: 1 }}
+          />
+          <Typography variant="subtitle2">Jours où la voiture est autorisée à rouler</Typography>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap' }}>
+            {weekdays.map(({ day, label }) => (
+              <FormControlLabel
+                key={day}
+                label={label}
+                control={(
+                  <Checkbox
+                    checked={Boolean(monitoringDraft?.allowedDays?.includes(day))}
+                    onChange={(event) => setMonitoringDraft((current) => ({
+                      ...current,
+                      allowedDays: event.target.checked
+                        ? [...current.allowedDays, day]
+                        : current.allowedDays.filter((selectedDay) => selectedDay !== day)
+                    }))}
+                  />
+                )}
+              />
+            ))}
+          </Box>
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+            <TextField
+              label="Début autorisé"
+              type="time"
+              value={monitoringDraft?.allowedStartTime || ''}
+              onChange={(event) => setMonitoringDraft((current) => ({ ...current, allowedStartTime: event.target.value }))}
+              InputLabelProps={{ shrink: true }}
+              disabled={!monitoringDraft?.allowedDays?.length}
+            />
+            <TextField
+              label="Fin autorisée"
+              type="time"
+              value={monitoringDraft?.allowedEndTime || ''}
+              onChange={(event) => setMonitoringDraft((current) => ({ ...current, allowedEndTime: event.target.value }))}
+              InputLabelProps={{ shrink: true }}
+              disabled={!monitoringDraft?.allowedDays?.length}
+            />
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setMonitoringDialogOpen(false)} disabled={savingMonitoring}>Annuler</Button>
+          <Button onClick={saveMonitoring} variant="contained" disabled={savingMonitoring || !monitoringDraftIsValid}>
+            {savingMonitoring ? 'Enregistrement…' : 'Enregistrer les règles'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
   );
 };
 

@@ -2,52 +2,35 @@ import React, { useState } from 'react';
 import { DialogTitle, DialogContent, DialogActions, TextField, Button, MenuItem, Box } from '@mui/material';
 
 const VehicleForm = ({ vehicle, onSubmit, onCancel }) => {
-  const [formData, setFormData] = useState(vehicle || {
-    type: '',
+  const [formData, setFormData] = useState({
+    type: 'VOITURE_SERVICE',
     registration_number: '',
     model: '',
-    capacity: 0,
     manufacturer: '',
     status: 'ACTIF',
     year: new Date().getFullYear(),
+    ...vehicle,
+    type: 'VOITURE_SERVICE',
   });
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData({
-      ...formData,
-      [name]: ['capacity', 'year'].includes(name) ? Number(value) : value,
-    });
+  const handleChange = (event) => {
+    const { name, value } = event.target;
+    setFormData((current) => ({
+      ...current,
+      [name]: name === 'year' ? Number(value) : value,
+    }));
   };
 
   const handleSubmit = () => {
-    if (!formData.type || !formData.registration_number) {
-      alert('Veuillez remplir les champs obligatoires');
-      return;
-    }
-    onSubmit(formData);
+    if (!formData.registration_number.trim()) return;
+    onSubmit({ ...formData, type: 'VOITURE_SERVICE' });
   };
 
   return (
     <>
-      <DialogTitle>
-        {vehicle ? 'Modifier Véhicule' : 'Ajouter Véhicule'}
-      </DialogTitle>
+      <DialogTitle>{vehicle ? 'Modifier la voiture de service' : 'Ajouter une voiture de service'}</DialogTitle>
       <DialogContent sx={{ pt: 2 }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <TextField
-            select
-            fullWidth
-            label="Type"
-            name="type"
-            value={formData.type}
-            onChange={handleChange}
-            required
-          >
-            <MenuItem value="CAMION">Camion</MenuItem>
-            <MenuItem value="PELLETEUSE">Pelleteuse</MenuItem>
-          </TextField>
-
           <TextField
             fullWidth
             label="Immatriculation"
@@ -55,8 +38,15 @@ const VehicleForm = ({ vehicle, onSubmit, onCancel }) => {
             value={formData.registration_number}
             onChange={handleChange}
             required
+            autoFocus
           />
-
+          <TextField
+            fullWidth
+            label="Marque"
+            name="manufacturer"
+            value={formData.manufacturer}
+            onChange={handleChange}
+          />
           <TextField
             fullWidth
             label="Modèle"
@@ -64,33 +54,15 @@ const VehicleForm = ({ vehicle, onSubmit, onCancel }) => {
             value={formData.model}
             onChange={handleChange}
           />
-
-          <TextField
-            fullWidth
-            label="Capacité (kg)"
-            name="capacity"
-            type="number"
-            value={formData.capacity}
-            onChange={handleChange}
-          />
-
-          <TextField
-            fullWidth
-            label="Fabricant"
-            name="manufacturer"
-            value={formData.manufacturer}
-            onChange={handleChange}
-          />
-
           <TextField
             fullWidth
             label="Année"
             name="year"
             type="number"
+            inputProps={{ min: 1900, max: new Date().getFullYear() + 1 }}
             value={formData.year}
             onChange={handleChange}
           />
-
           <TextField
             select
             fullWidth
@@ -99,16 +71,16 @@ const VehicleForm = ({ vehicle, onSubmit, onCancel }) => {
             value={formData.status}
             onChange={handleChange}
           >
-            <MenuItem value="ACTIF">Actif</MenuItem>
-            <MenuItem value="MAINTENANCE">Maintenance</MenuItem>
-            <MenuItem value="HORS_SERVICE">Hors Service</MenuItem>
+            <MenuItem value="ACTIF">En service</MenuItem>
+            <MenuItem value="MAINTENANCE">En maintenance</MenuItem>
+            <MenuItem value="HORS_SERVICE">Hors service</MenuItem>
           </TextField>
         </Box>
       </DialogContent>
       <DialogActions>
         <Button onClick={onCancel}>Annuler</Button>
-        <Button onClick={handleSubmit} variant="contained" sx={{ bgcolor: '#ff9800' }}>
-          {vehicle ? 'Mettre à jour' : 'Créer'}
+        <Button onClick={handleSubmit} variant="contained" disabled={!formData.registration_number.trim()}>
+          {vehicle ? 'Enregistrer' : 'Ajouter'}
         </Button>
       </DialogActions>
     </>

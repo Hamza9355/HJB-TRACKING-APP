@@ -1,20 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Box, Grid, Typography, Card, CardContent } from '@mui/material';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Box, Card, CardContent, Grid, Typography } from '@mui/material';
+import {
+  BuildOutlined,
+  DirectionsCarOutlined,
+  GpsFixedOutlined,
+  GroupOutlined,
+  NotificationsActiveOutlined,
+  WarningAmberOutlined,
+} from '@mui/icons-material';
+import { Link } from 'react-router-dom';
 import { useSocket } from '../../context/SocketContext';
 import { dashboardService } from '../../services/api';
 import LoadingSpinner from '../../components/Common/LoadingSpinner';
 import AlertCard from '../../components/Common/AlertCard';
-import StatCard from '../../components/Common/StatCard';
-import DailySessionsChart from '../../components/Charts/DailySessionsChart';
-import VehiclesChart from '../../components/Charts/VehiclesChart';
-import DataTable from '../../components/Common/DataTable';
-import {
-  LocalShipping as TruckIcon,
-  Construction as ExcavatorIcon,
-  Warning as AlertIcon,
-  TrendingUp as TrendIcon,
-} from '@mui/icons-material';
-import './Dashboard.css';
+
+const metrics = [
+  { key: 'totalVehicles', label: 'Voitures de service', icon: DirectionsCarOutlined, color: '#00A8E0' },
+  { key: 'trackedVehicles', label: 'Synchronisées récemment', icon: GpsFixedOutlined, color: '#1C9B72' },
+  { key: 'openAlerts', label: 'Alertes à traiter', icon: NotificationsActiveOutlined, color: '#F26B38' },
+  { key: 'maintenanceVehicles', label: 'En maintenance', icon: BuildOutlined, color: '#D99513' },
+  { key: 'activeDrivers', label: 'Chauffeurs actifs', icon: GroupOutlined, color: '#7158C8' },
+  { key: 'todayAlerts', label: 'Alertes aujourd’hui', icon: WarningAmberOutlined, color: '#C94444' },
+];
 
 const Dashboard = () => {
   const [dashboardData, setDashboardData] = useState(null);
@@ -22,143 +29,126 @@ const Dashboard = () => {
   const [error, setError] = useState(null);
   const { socket, isConnected } = useSocket();
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
-
-  useEffect(() => {
-    if (!socket) return;
-
-    const handleSessionStarted = (session) => {
-      console.log('Nouvelle session:', session);
-      fetchDashboardData();
-    };
-
-    const handleCycleAdded = () => {
-      fetchDashboardData();
-    };
-
-    socket.on('session-started', handleSessionStarted);
-    socket.on('cycle-added', handleCycleAdded);
-
-    return () => {
-      socket.off('session-started', handleSessionStarted);
-      socket.off('cycle-added', handleCycleAdded);
-    };
-  }, [socket]);
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     try {
-      setLoading(true);
       const response = await dashboardService.getOverview();
       setDashboardData(response.data);
       setError(null);
-    } catch (err) {
-      console.error('Erreur lors de la récupération du dashboard:', err);
-      setError('Impossible de charger le dashboard');
+    } catch (requestError) {
+      console.error('Erreur lors du chargement du tableau de bord:', requestError);
+      setError('Impossible de charger le tableau de bord. Vérifie que le serveur est disponible.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchDashboardData();
+  }, [fetchDashboardData]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    socket.on('vehicle-added', fetchDashboardData);
+    socket.on('vehicle-updated', fetchDashboardData);
+    socket.on('vehicle-deleted', fetchDashboardData);
+    socket.on('iccar-telemetry-updated', fetchDashboardData);
+    socket.on('new_alert', fetchDashboardData);
+    socket.on('alert-updated', fetchDashboardData);
+    return () => {
+      socket.off('vehicle-added', fetchDashboardData);
+      socket.off('vehicle-updated', fetchDashboardData);
+      socket.off('vehicle-deleted', fetchDashboardData);
+      socket.off('iccar-telemetry-updated', fetchDashboardData);
+      socket.off('new_alert', fetchDashboardData);
+      socket.off('alert-updated', fetchDashboardData);
+    };
+  }, [socket, fetchDashboardData]);
 
   if (loading) return <LoadingSpinner />;
 
   const overview = dashboardData?.overview || {};
-  const weeklyStats = dashboardData?.weeklyStats || [];
-  const vehiclesByType = dashboardData?.vehiclesByType || [];
   const recentAlerts = dashboardData?.recentAlerts || [];
 
   return (
-    <Box className="dashboard-container" sx={{ mt: 2 }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
-        <Typography variant="h4" sx={{ fontWeight: 'bold' }}>
-          Tableau de Bord
-        </Typography>
-        <Box sx={{ color: isConnected ? '#4caf50' : '#f44336', display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: isConnected ? '#4caf50' : '#f44336' }} />
-          {isConnected ? 'Connecté' : 'Déconnecté'}
+    <Box className="page-container">
+      <Box className="page-heading">
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700 }}>Vue d’ensemble de la flotte</Typography>
+          <Typography color="text.secondary">
+            État des voitures de service et télémétrie icCar
+          </Typography>
+        </Box>
+        <Box className={`connection-indicator ${isConnected ? 'connected' : 'disconnected'}`}>
+          <span />
+          {isConnected ? 'Temps réel connecté' : 'Temps réel déconnecté'}
         </Box>
       </Box>
 
-      {error && <AlertCard type="error" title="Erreur" message={error} />}
+      {error && <AlertCard type="error" title="Connexion indisponible" message={error} />}
 
-      <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={6} md={3}>
-          <StatCard
-            title="Sessions Aujourd'hui"
-            value={overview.todaySessions || 0}
-            unit="en cours"
-            icon={TruckIcon}
-            color="#3f51b5"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <StatCard
-            title="Sessions Actives"
-            value={overview.activeSessions || 0}
-            unit="en cours"
-            icon={TrendIcon}
-            color="#ff9800"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <StatCard
-            title="Véhicules Actifs"
-            value={overview.activeVehicles || 0}
-            unit="disponibles"
-            icon={ExcavatorIcon}
-            color="#2196f3"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <StatCard
-            title="Alertes Aujourd'hui"
-            value={overview.todayAlerts || 0}
-            unit="signalées"
-            icon={AlertIcon}
-            color="#f44336"
-          />
-        </Grid>
+      <Grid container spacing={2.5} sx={{ mb: 3 }}>
+        {metrics.map(({ key, label, icon: Icon, color }) => (
+          <Grid item xs={12} sm={6} lg={4} key={key}>
+            <Card className="metric-card">
+              <CardContent className="metric-card-content">
+                <Box>
+                  <Typography color="text.secondary" variant="body2">{label}</Typography>
+                  <Typography variant="h4" sx={{ fontWeight: 700, mt: 1 }}>
+                    {overview[key] ?? 0}
+                  </Typography>
+                </Box>
+                <Box className="metric-icon" sx={{ color, backgroundColor: `${color}18` }}>
+                  <Icon />
+                </Box>
+              </CardContent>
+            </Card>
+          </Grid>
+        ))}
       </Grid>
 
-      <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} md={6}>
-          <Card sx={{ background: 'rgba(26, 35, 126, 0.5)', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
+      <Grid container spacing={2.5}>
+        <Grid item xs={12} md={8}>
+          <Card className="content-card">
             <CardContent>
-              <DailySessionsChart data={weeklyStats} />
+              <Box className="section-heading">
+                <Typography variant="h6" sx={{ fontWeight: 700 }}>Alertes ouvertes</Typography>
+                <Link to="/alerts" className="text-link">Toutes les alertes</Link>
+              </Box>
+              {recentAlerts.length === 0 ? (
+                <Box className="empty-state">Aucune alerte à traiter.</Box>
+              ) : (
+                <Box className="alert-list">
+                  {recentAlerts.map((alert) => (
+                    <Box className="alert-row" key={alert._id}>
+                      <Box className={`severity-dot severity-${alert.sévérité || 'moyenne'}`} />
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                        <Typography sx={{ fontWeight: 600 }} noWrap>{alert.titre}</Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {alert.vehicleId?.registration_number || 'Voiture inconnue'} · {alert.type}
+                        </Typography>
+                      </Box>
+                      <Typography variant="caption" color="text.secondary">
+                        {alert.date_création ? new Date(alert.date_création).toLocaleDateString() : '—'}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
+              )}
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={12} md={6}>
-          <Card sx={{ background: 'rgba(26, 35, 126, 0.5)', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
+        <Grid item xs={12} md={4}>
+          <Card className="content-card">
             <CardContent>
-              <VehiclesChart data={vehiclesByType} />
+              <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>État du parc</Typography>
+              <Box className="fleet-status-row"><span>En service</span><strong>{overview.activeVehicles ?? 0}</strong></Box>
+              <Box className="fleet-status-row"><span>En maintenance</span><strong>{overview.maintenanceVehicles ?? 0}</strong></Box>
+              <Box className="fleet-status-row"><span>Hors service</span><strong>{overview.outOfServiceVehicles ?? 0}</strong></Box>
+              <Box className="fleet-status-row"><span>Maintenance à planifier</span><strong>{overview.upcomingMaintenance ?? 0}</strong></Box>
             </CardContent>
           </Card>
         </Grid>
       </Grid>
-
-      {recentAlerts.length > 0 && (
-        <Box sx={{ mb: 4 }}>
-          <Typography variant="h6" sx={{ fontWeight: 'bold', mb: 2 }}>
-            Alertes Récentes
-          </Typography>
-          <DataTable
-            columns={[
-              { id: 'excavator_id', label: 'Pelleteuse' },
-              { id: 'truck_id', label: 'Camion' },
-              { id: 'alert_status', label: 'Statut' },
-              { id: 'destination', label: 'Destination' },
-            ]}
-            data={recentAlerts.map(alert => ({
-              excavator_id: alert.excavator_id?.registration_number || 'N/A',
-              truck_id: alert.truck_id?.registration_number || 'N/A',
-              alert_status: alert.alert_status,
-              destination: alert.destination,
-            }))}
-          />
-        </Box>
-      )}
     </Box>
   );
 };

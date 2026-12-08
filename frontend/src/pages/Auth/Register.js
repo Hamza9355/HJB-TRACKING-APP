@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Container, Row, Col, Form, Button, Card, Alert, Spinner } from 'react-bootstrap';
-import axios from 'axios';
 import toast from 'react-hot-toast';
+import { authService } from '../../services/api';
+import TrackInovaLogo from '../../components/TrackInovaLogo';
 import './Auth.css';
 
 const Register = () => {
@@ -11,6 +12,7 @@ const Register = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneVerificationRequired, setPhoneVerificationRequired] = useState(true);
 
   // Step 1: Registration Form
   const [formData, setFormData] = useState({
@@ -18,6 +20,7 @@ const Register = () => {
     lastName: '',
     email: '',
     phone: '',
+    inviteCode: '',
     password: '',
     confirmPassword: '',
   });
@@ -65,28 +68,30 @@ const Register = () => {
 
   const handleRegister = async (e) => {
     e.preventDefault();
-    
+
     if (!validateForm()) return;
 
     setLoading(true);
     try {
-      const response = await axios.post('http://localhost:5000/api/auth/register', {
+      const response = await authService.register({
         firstName: formData.firstName,
         lastName: formData.lastName,
         email: formData.email,
         phone: formData.phone,
+        inviteCode: formData.inviteCode,
         password: formData.password,
         confirmPassword: formData.confirmPassword,
       });
 
       if (response.data.success) {
         setEmail(formData.email);
+        setPhoneVerificationRequired(response.data.phoneVerificationRequired !== false);
         localStorage.setItem('registrationEmail', formData.email);
         setStep(2);
         toast.success('Inscription créée! Vérifiez votre email');
       }
     } catch (err) {
-      const errorMsg = err.response?.data?.message || 'Erreur lors de l\'inscription';
+      const errorMsg = err.response?.data?.error || err.response?.data?.message || 'Erreur lors de l\'inscription';
       setError(errorMsg);
       toast.error(errorMsg);
     } finally {
@@ -96,7 +101,7 @@ const Register = () => {
 
   const handleEmailVerification = async (e) => {
     e.preventDefault();
-    
+
     if (!emailCode.trim()) {
       setError('Entrez le code de vérification');
       return;
@@ -104,14 +109,19 @@ const Register = () => {
 
     setLoading(true);
     try {
-      const response = await axios.post('http://localhost:5000/api/auth/verify-email', {
+      const response = await authService.verifyEmail({
         email: formData.email || email,
         code: emailCode,
       });
 
       if (response.data.success) {
-        setStep(3);
-        toast.success('Email vérifié! Vérifiez maintenant votre téléphone');
+        if (phoneVerificationRequired) {
+          setStep(3);
+          toast.success('Email vérifié! Vérifiez maintenant votre téléphone');
+        } else {
+          toast.success('Email vérifié! Vous pouvez vous connecter');
+          setTimeout(() => navigate('/login'), 1500);
+        }
       } else {
         setError('Code incorrect');
       }
@@ -126,7 +136,7 @@ const Register = () => {
 
   const handlePhoneVerification = async (e) => {
     e.preventDefault();
-    
+
     if (!phoneCode.trim()) {
       setError('Entrez le code WhatsApp');
       return;
@@ -134,7 +144,7 @@ const Register = () => {
 
     setLoading(true);
     try {
-      const response = await axios.post('http://localhost:5000/api/auth/verify-phone', {
+      const response = await authService.verifyPhone({
         email: formData.email || email,
         code: phoneCode,
       });
@@ -162,9 +172,12 @@ const Register = () => {
           <Col md={6} lg={5}>
             <Card className="auth-card border-0">
               <Card.Body className="p-5">
-                <h3 className="text-center mb-4 fw-bold">
+                <div className="text-center mb-4">
+                  <TrackInovaLogo size="large" className="auth-logo" />
+                </div>
+                <h4 className="text-center mb-4 fw-bold">
                   {step === 1 ? '📝 S\'inscrire' : step === 2 ? '📧 Vérifier Email' : '📱 Vérifier Téléphone'}
-                </h3>
+                </h4>
 
                 {error && <Alert variant="danger" className="mb-3">{error}</Alert>}
 
@@ -220,6 +233,20 @@ const Register = () => {
                         onChange={handleFormChange}
                         className="form-control-lg"
                         disabled={loading}
+                      />
+                    </Form.Group>
+
+                    <Form.Group className="mb-3">
+                      <Form.Label className="fw-600">Code d’invitation</Form.Label>
+                      <Form.Control
+                        type="password"
+                        name="inviteCode"
+                        placeholder="Code fourni par l’administrateur"
+                        value={formData.inviteCode}
+                        onChange={handleFormChange}
+                        className="form-control-lg"
+                        disabled={loading}
+                        autoComplete="off"
                       />
                     </Form.Group>
 
@@ -360,7 +387,7 @@ const Register = () => {
 
                 <p className="text-center text-muted">
                   Vous avez un compte?{' '}
-                  <Link to="/login" className="fw-600" style={{ color: '#667eea' }}>
+                  <Link to="/login" className="fw-600" style={{ color: '#00A8E0' }}>
                     Connectez-vous
                   </Link>
                 </p>

@@ -1,24 +1,31 @@
 * {
-  margin: 0;
-  padding: 0;
   box-sizing: border-box;
 }
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  background-color: #0a1929;
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
 }
 
-/* Import Leaflet CSS */
-@import 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+body {
+  background: #f4f8fc;
+  color: #24384b;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
 
 code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New', monospace;
 }
 
 ::-webkit-scrollbar {
@@ -27,14 +34,14 @@ code {
 }
 
 ::-webkit-scrollbar-track {
-  background: #1a237e;
+  background: #eef3f8;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #303f9f;
   border-radius: 4px;
+  background: #c3d1df;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3949ab;
+  background: #9fb3c6;
 }

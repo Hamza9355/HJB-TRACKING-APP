@@ -2,16 +2,23 @@ const express = require('express');
 const router = express.Router();
 const axios = require('axios');
 
+// Configuration IA gratuite - HuggingFace Inference
+const HF_API_KEY = process.env.HUGGINGFACE_API_KEY || 'hf_default_key_free';
+const HF_API_URL = 'https://api-inference.huggingface.co/models/mistral-community/Mistral-7B-Instruct-v0.1/v1/chat/completions';
+
+// Fallback: Ollama local
+const OLLAMA_URL = process.env.OLLAMA_URL || 'http://localhost:11434/api/generate';
+
 // Données de contexte pour le chatbot
 const botContext = {
-  name: 'HJB Assistant',
-  company: 'HJB Technologie',
-  services: ['Tracking', 'Gestion Véhicules', 'Rapports', 'Temps Réel'],
+  name: 'SFED-TRAKING Assistant',
+  company: 'SFED-TRAKING',
+  services: ['Suivi icCar', 'Gestion des voitures', 'Alertes', 'Maintenance', 'Rapports'],
   capabilities: [
-    'Répondre aux questions sur le suivi',
-    'Analyser les performances',
-    'Suggérer des optimisations',
-    'Générer des rapports',
+    'Consulter les fonctions de suivi icCar',
+    'Comprendre les alertes de vitesse et de flotte',
+    'Préparer un plan d’entretien',
+    'Conseiller sur les rapports et la maintenance',
   ],
 };
 
@@ -19,19 +26,14 @@ const botContext = {
 const knowledgeBase = {
   'bonjour|salut|hi': {
     responses: [
-      'Bonjour! 👋 Je suis HJB Assistant, votre assistant intelligent de suivi de chargement.',
+      'Bonjour! 👋 Je suis l’assistant SFED-TRAKING pour le suivi de votre flotte.',
       'Bienvenue! Comment puis-je vous aider?',
       'Salut! Que puis-je faire pour vous?',
     ],
   },
   'aide|help|?': {
     responses: [
-      'Je peux vous aider avec:\n• Suivi des sessions en temps réel\n• Gestion des véhicules\n• Génération de rapports\n• Analyse des performances\n• Résolution de problèmes',
-    ],
-  },
-  'session|chargement|loading': {
-    responses: [
-      'Voulez-vous connaître le statut d\'une session? Je peux vous aider à:\n• Démarrer une nouvelle session\n• Voir les sessions actives\n• Analyser une session passée',
+      'Je peux vous aider avec:\n• Suivi de la flotte en temps réel\n• Gestion des voitures de service\n• Génération de rapports\n• Analyse des alertes\n• Suivi de la maintenance',
     ],
   },
   'rapport|report|statistique': {
@@ -39,14 +41,19 @@ const knowledgeBase = {
       'Je peux générer des rapports sur:\n• Performances journalières\n• Statistiques mensuelles\n• Alertes détectées\n• Utilisation des véhicules',
     ],
   },
-  'vehicule|camion|pelleteuse': {
+  'vehicule|voiture|flotte|immatriculation': {
     responses: [
-      'Gestion des véhicules:\n• Ajouter un nouveau véhicule\n• Voir la liste complète\n• Vérifier le statut\n• Planifier la maintenance',
+      'Gestion des voitures de service:\n• Consulter les données icCar\n• Vérifier le statut et le kilométrage\n• Planifier la maintenance',
+    ],
+  },
+  'carburant|consommation|fuel': {
+    responses: [
+      'Les données de carburant dépendent des capteurs transmis par icCar. Si les valeurs sont absentes, vérifiez la configuration du boîtier et de l’export avant de conclure à une anomalie.',
     ],
   },
   'alerte|alert|warning': {
     responses: [
-      'Les alertes détectées:\n• Écart de poids lors du chargement\n• Écart détecté lors du transit\n• Retards de livraison\n• Anomalies de capteurs',
+      'Les alertes de flotte peuvent signaler un excès de vitesse ou un besoin de maintenance. Consultez la page Alertes pour les traiter et vérifier les valeurs source.',
     ],
   },
   'merci|thanks': {
@@ -62,9 +69,9 @@ const knowledgeBase = {
 const calculateSimilarity = (text, keyword) => {
   const textLower = text.toLowerCase();
   const keywordLower = keyword.toLowerCase();
-  
+
   if (textLower.includes(keywordLower)) return 1;
-  
+
   // Similarité Levenshtein simplifiée
   let matches = 0;
   for (let char of keywordLower) {
@@ -80,7 +87,7 @@ const findBestMatch = (userMessage) => {
 
   for (const [keywords, data] of Object.entries(knowledgeBase)) {
     const keywordList = keywords.split('|');
-    
+
     for (const keyword of keywordList) {
       const score = calculateSimilarity(userMessage, keyword);
       if (score > bestScore) {
@@ -93,21 +100,91 @@ const findBestMatch = (userMessage) => {
   return bestMatch && bestScore > 0.3 ? bestMatch : null;
 };
 
+// Appeler l'IA gratuite (HuggingFace ou Ollama) - avec timeout court
+const callAIModel = async (userMessage, context = {}) => {
+  try {
+    // Essayer HuggingFace d'abord (gratuit avec limite) - timeout court
+    if (HF_API_KEY && HF_API_KEY !== 'hf_default_key_free') {
+      try {
+        const response = await axios.post(HF_API_URL, {
+          messages: [
+            {
+              role: 'system',
+              content: 'Tu es SFED-TRAKING Assistant, un assistant IA spécialisé dans le suivi des voitures de service. Réponds en français avec des conseils pratiques sur la flotte, les alertes et la maintenance.'
+            },
+            {
+              role: 'user',
+              content: userMessage
+            }
+          ],
+          max_tokens: 256,
+          temperature: 0.7
+        }, {
+          headers: {
+            'Authorization': `Bearer ${HF_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 5000  // 5 secondes max
+        });
+
+        const content = response.data?.choices?.[0]?.message?.content;
+        if (content) return content;
+      } catch (hfError) {
+        console.log('HF API indisponible, essai Ollama...');
+      }
+    }
+
+    // Fallback: Ollama local - timeout court
+    try {
+      const response = await axios.post(OLLAMA_URL, {
+        model: 'mistral',
+        prompt: `Tu es l’assistant SFED-TRAKING. Réponds brièvement en français.\nQuestion: ${userMessage}\nRéponse:`,
+        stream: false,
+        temperature: 0.7,
+      }, {
+        timeout: 5000  // 5 secondes max
+      });
+
+      return response.data?.response || null;
+    } catch (ollamaError) {
+      console.log('Ollama indisponible');
+      return null;
+    }
+  } catch (error) {
+    console.error('Erreur IA:', error.message);
+    return null;
+  }
+};
+
 // Générer une réponse IA
 const generateAIResponse = (userMessage, context = {}) => {
+  const msg = userMessage.toLowerCase();
   const match = findBestMatch(userMessage);
-  
+
   if (match) {
     const response = match.responses[Math.floor(Math.random() * match.responses.length)];
     return response;
   }
 
-  // Réponse générique intelligente
+  // Réponses intelligentes basées sur le contenu
+  if (msg.includes('bonjour') || msg.includes('salut') || msg.includes('hello')) {
+    return 'Bonjour! 👋 Je suis l’assistant SFED-TRAKING. Comment puis-je vous aider avec votre flotte de voitures?';
+  }
+  if (msg.includes('aide') || msg.includes('help') || msg.includes('?')) {
+    return 'Je peux vous aider avec:\n• Suivi icCar en temps réel\n• Alertes de vitesse et anomalies\n• Maintenance des voitures de service\n• Rapports de flotte\n\nQue souhaitez-vous faire?';
+  }
+  if (msg.includes('optimisation') || msg.includes('recommandation')) {
+    return 'Pour optimiser votre flotte:\n1. Réduire les trajets à vide\n2. Planifier la maintenance préventive\n3. Équilibrer les charges\n4. Analyser les performances\n\nVoulez-vous plus de détails sur un point?';
+  }
+  if (msg.includes('véhicule') || msg.includes('voiture') || msg.includes('flotte')) {
+    return 'Dans SFED-TRAKING, vous pouvez suivre les voitures de service, consulter la position et la télémétrie icCar, gérer l’entretien et traiter les alertes.';
+  }
+
+  // Réponse générique par défaut
   const responses = [
-    `C'est une bonne question! Basé sur votre message: "${userMessage}". Pouvez-vous préciser davantage?`,
-    `Je comprends. Selon votre requête, vous cherchez une aide sur: "${userMessage}". Comment puis-je être plus utile?`,
-    `Intéressant! Pour mieux vous aider concernant "${userMessage}", pouvez-vous donner plus de détails?`,
-    `Je vois. Votre message parle de "${userMessage}". Que souhaitez-vous savoir exactement?`,
+    `Je comprends votre question sur: "${userMessage}". 📌 Pouvez-vous me donner plus de détails?`,
+    `Bonne question! À propos de "${userMessage}", j'ai besoin de clarifications. Comment puis-je vous aider?`,
+    `Intéressant! Vous parlez de "${userMessage}". 🤔 Avez-vous d'autres questions?`,
   ];
 
   return responses[Math.floor(Math.random() * responses.length)];
@@ -117,29 +194,24 @@ const generateAIResponse = (userMessage, context = {}) => {
 const generateInsights = (data = {}) => {
   const insights = [];
 
-  if (data.totalSessions) {
-    insights.push(`📊 ${data.totalSessions} sessions enregistrées`);
+  if (Number.isFinite(data.totalVehicles)) {
+    insights.push(`🚘 ${data.totalVehicles} voiture(s) enregistrée(s)`);
   }
 
-  if (data.averageAccuracy) {
-    const accuracy = Math.min(99.2, data.averageAccuracy);
-    insights.push(`✅ Précision: ${accuracy.toFixed(1)}%`);
-  }
-
-  if (data.activeVehicles) {
-    insights.push(`🚛 ${data.activeVehicles} véhicules actuellement actifs`);
+  if (Number.isFinite(data.trackedVehicles)) {
+    insights.push(`📍 ${data.trackedVehicles} voiture(s) synchronisée(s) récemment`);
   }
 
   if (data.alertsToday) {
     insights.push(`⚠️ ${data.alertsToday} alertes détectées aujourd'hui`);
   }
 
-  return insights.length > 0 
-    ? insights.join('\n') 
+  return insights.length > 0
+    ? insights.join('\n')
     : 'Système fonctionnant normalement ✅';
 };
 
-// POST: Envoyer un message au chatbot
+// POST: Envoyer un message au chatbot avec IA
 router.post('/chat', async (req, res) => {
   try {
     const { message, context = {} } = req.body;
@@ -148,14 +220,28 @@ router.post('/chat', async (req, res) => {
       return res.status(400).json({ error: 'Message vide' });
     }
 
-    // Générer une réponse
-    const response = generateAIResponse(message, context);
+    // Essayer l'IA avec timeout très court (2 sec max)
+    let aiResponse = null;
+    try {
+      aiResponse = await Promise.race([
+        callAIModel(message, context),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('IA timeout')), 2000)
+        )
+      ]);
+    } catch (error) {
+      console.log('IA non disponible, utilisation base de connaissances');
+    }
+
+    // Fallback sur la base de connaissances
+    const response = aiResponse || generateAIResponse(message, context);
 
     // Ajouter les insights si disponibles
     const metadata = {
       timestamp: new Date(),
       intent: message.toLowerCase(),
-      confidence: 0.85,
+      confidence: aiResponse ? 0.95 : 0.85,
+      aiGenerated: !!aiResponse,
     };
 
     res.json({
@@ -165,7 +251,53 @@ router.post('/chat', async (req, res) => {
     });
   } catch (error) {
     console.error('Erreur chatbot:', error);
-    res.status(500).json({ error: 'Erreur lors du traitement' });
+    res.status(500).json({ error: 'Erreur lors du traitement', message: 'Désolé, une erreur est survenue.' });
+  }
+});
+
+// POST: Générer des optimisations avec IA
+router.post('/optimize', async (req, res) => {
+  try {
+    const { vehicleData = {}, fleetData = {} } = req.body;
+
+    // Construire le prompt pour l'IA
+    const optimizationPrompt = `
+    Tu es un expert en optimisation logistique et gestion de flotte.
+
+    Données véhicule:
+    - Nombre de véhicules actifs: ${vehicleData.activeCount || 0}
+    - Voitures actives: ${vehicleData.activeCount || 0}
+    - Voitures synchronisées: ${vehicleData.trackedCount || 0}
+
+    Données flotte:
+    - Alertes ouvertes: ${fleetData.openAlerts || 0}
+    - Alertes vitesse: ${fleetData.speedAlerts || 0}
+    - Maintenances à planifier: ${fleetData.upcomingMaintenance || 0}
+
+    Génère 3 à 5 recommandations prudentes. N’invente pas de mesures absentes.`;
+
+    const modelSuggestions = await callAIModel(optimizationPrompt);
+    let aiSuggestions = modelSuggestions;
+
+    // Suggestions par défaut si IA indisponible
+    if (!aiSuggestions) {
+      aiSuggestions = `
+      📈 Recommandations d'optimisation:
+
+      1. 🛣️ Comparer les trajets réels aux itinéraires prévus
+      2. ⚙️ Planifier les entretiens à partir du kilométrage et de l’historique
+      3. ⛽ Vérifier la disponibilité des mesures de carburant avant toute analyse
+      4. 🚦 Contrôler les alertes de vitesse et adapter les seuils à la flotte`;
+    }
+
+    res.json({
+      suggestions: aiSuggestions,
+      generatedAt: new Date(),
+      aiPowered: Boolean(modelSuggestions),
+    });
+  } catch (error) {
+    console.error('Erreur optimisation:', error);
+    res.status(500).json({ error: 'Erreur lors de l\'analyse' });
   }
 });
 

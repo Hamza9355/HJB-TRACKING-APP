@@ -1,102 +1,68 @@
 const express = require('express');
 const router = express.Router();
-const LoadingSession = require('../models/LoadingSession');
+const Alert = require('../models/Alert');
+const Driver = require('../models/Driver');
+const Maintenance = require('../models/Maintenance');
 const Vehicle = require('../models/Vehicle');
-const ExcavatorCycle = require('../models/ExcavatorCycle');
 
 router.get('/overview', async (req, res) => {
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const weekAgo = new Date(today);
-    weekAgo.setDate(weekAgo.getDate() - 7);
-    
-    const todaySessions = await LoadingSession.countDocuments({
-      start_time: { $gte: today }
-    });
-    
-    const activeSessions = await LoadingSession.countDocuments({ is_active: true });
-    
-    const activeVehicles = await Vehicle.countDocuments({ status: 'ACTIF' });
-    
-    const todayAlerts = await LoadingSession.countDocuments({
-      start_time: { $gte: today },
-      alert_status: { $in: ['WARNING_LOAD', 'WARNING_THEFT'] }
-    });
-    
-    const weeklyStats = await LoadingSession.aggregate([
-      {
-        $match: {
-          start_time: { $gte: weekAgo }
-        }
-      },
-      {
-        $group: {
-          _id: {
-            date: { $dateToString: { format: "%Y-%m-%d", date: "$start_time" } },
-            status: "$alert_status"
-          },
-          count: { $sum: 1 },
-          totalWeight: { $sum: "$total_weight_excavator" }
-        }
-      },
-      {
-        $sort: { "_id.date": 1 }
-      }
-    ]);
-    
-    const vehiclesByType = await Vehicle.aggregate([
-      {
-        $group: {
-          _id: '$type',
-          count: { $sum: 1 },
-          active: {
-            $sum: { $cond: [{ $eq: ['$status', 'ACTIF'] }, 1, 0] }
-          }
-        }
-      }
-    ]);
-    
-    const recentAlerts = await LoadingSession.find({
-      alert_status: { $in: ['WARNING_LOAD', 'WARNING_THEFT'] }
-    })
-    .populate('excavator_id', 'registration_number')
-    .populate('truck_id', 'registration_number')
-    .sort({ start_time: -1 })
-    .limit(10);
-    
-    const cycleStats = await ExcavatorCycle.aggregate([
-      {
-        $match: {
-          timestamp: { $gte: weekAgo }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalCycles: { $sum: 1 },
-          avgWeight: { $avg: '$bucket_weight' },
-          totalWeight: { $sum: '$bucket_weight' },
-          avgDistance: { $avg: '$travel_distance' }
-        }
-      }
-    ]);
-    
-    res.json({
-      overview: {
-        todaySessions,
-        activeSessions,
-        activeVehicles,
-        todayAlerts,
-        cycleStats: cycleStats[0] || {}
-      },
-      weeklyStats,
-      vehiclesByType,
+    const now = new Date();
+    const startOfDay = new Date(now);
+    startOfDay.setHours(0, 0, 0, 0);
+    const freshSince = new Date(now.getTime() - 15 * 60 * 1000);
+    const nextMonth = new Date(now);
+    nextMonth.setDate(nextMonth.getDate() + 30);
+
+    const [
+      totalVehicles,
+      activeVehicles,
+      maintenanceVehicles,
+      outOfServiceVehicles,
+      trackedVehicles,
+      openAlerts,
+      todayAlerts,
+      upcomingMaintenance,
+      activeDrivers,
       recentAlerts,
-      updated: new Date().toISOString()
+    ] = await Promise.all([
+      Vehicle.countDocuments(),
+      Vehicle.countDocuments({ status: 'ACTIF' }),
+      Vehicle.countDocuments({ status: 'MAINTENANCE' }),
+      Vehicle.countDocuments({ status: 'HORS_SERVICE' }),
+      Vehicle.countDocuments({ 'iccar.lastSyncedAt': { $gte: freshSince } }),
+      Alert.countDocuments({ résolu: false }),
+      Alert.countDocuments({ date_création: { $gte: startOfDay } }),
+      Maintenance.countDocuments({
+        prochaine_maintenance: { $gte: now, $lte: nextMonth },
+        statut: { $ne: 'annulée' },
+      }),
+      Driver.countDocuments({ statut: 'actif' }),
+      Alert.find({ résolu: false })
+        .populate('vehicleId', 'registration_number manufacturer model')
+        .sort({ date_création: -1 })
+        .limit(8)
+        .lean(),
+    ]);
+
+    return res.json({
+      overview: {
+        totalVehicles,
+        activeVehicles,
+        maintenanceVehicles,
+        outOfServiceVehicles,
+        trackedVehicles,
+        openAlerts,
+        todayAlerts,
+        upcomingMaintenance,
+        activeDrivers,
+      },
+      recentAlerts,
+      updated: now.toISOString(),
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('Erreur lors du chargement du tableau de bord:', error.message);
+    return res.status(500).json({ error: 'Impossible de charger le tableau de bord' });
   }
 });
 

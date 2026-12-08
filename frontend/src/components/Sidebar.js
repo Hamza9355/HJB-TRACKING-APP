@@ -1,113 +1,83 @@
 import React from 'react';
-import { Nav, Offcanvas } from 'react-bootstrap';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Nav } from 'react-bootstrap';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Truck,
-  Activity,
-  FileText,
-  MapFill,
-} from 'react-bootstrap-icons';
+  AssessmentOutlined,
+  AssignmentOutlined,
+  BuildOutlined,
+  DashboardOutlined,
+  DirectionsCarOutlined,
+  GroupsOutlined,
+  LocalGasStationOutlined,
+  MapOutlined,
+  NotificationsActiveOutlined,
+  SmartToyOutlined,
+  TimelineOutlined,
+  FactCheckOutlined,
+} from '@mui/icons-material';
+import TrackInovaLogo from './TrackInovaLogo';
 import './Sidebar.css';
 
-const Sidebar = ({ open }) => {
+const menuItems = [
+  { text: 'Tableau de bord', path: '/dashboard', icon: <DashboardOutlined /> },
+  { text: 'Voitures', path: '/vehicles', icon: <DirectionsCarOutlined /> },
+  { text: 'Carte', path: '/map', icon: <MapOutlined /> },
+  { text: 'Temps réel', path: '/realtime', icon: <TimelineOutlined /> },
+  { text: 'Carburant', path: '/fuel', icon: <LocalGasStationOutlined /> },
+  { text: 'Alertes', path: '/alerts', icon: <NotificationsActiveOutlined /> },
+  { text: 'Maintenance', path: '/maintenance', icon: <BuildOutlined /> },
+  { text: 'Chauffeurs', path: '/drivers', icon: <GroupsOutlined /> },
+  { text: 'Trajets', path: '/trips', icon: <AssignmentOutlined /> },
+  { text: 'Inspections', path: '/inspections', icon: <FactCheckOutlined /> },
+  { text: 'Rapports', path: '/reports', icon: <AssessmentOutlined /> },
+  { text: 'Assistant IA', path: '/chatbot', icon: <SmartToyOutlined /> },
+];
+
+const Sidebar = ({ open, onNavigate }) => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const menuItems = [
-    {
-      text: 'Dashboard',
-      path: '/dashboard',
-      icon: '📊',
-    },
-    {
-      text: 'Véhicules',
-      path: '/vehicles',
-      icon: <Truck size={20} />,
-    },
-    {
-      text: 'Sessions',
-      path: '/sessions',
-      icon: '📦',
-    },
-    {
-      text: 'Temps Réel',
-      path: '/realtime',
-      icon: <Activity size={20} />,
-    },
-    {
-      text: 'Carte',
-      path: '/map',
-      icon: <MapFill size={20} />,
-    },
-    {
-      text: 'Rapports',
-      path: '/reports',
-      icon: <FileText size={20} />,
-    },
-    {
-      text: 'AI Chat',
-      path: '/chatbot',
-      icon: '🤖',
-    },
-  ];
+  const isActive = (path) => (
+    location.pathname === path || (path !== '/dashboard' && location.pathname.startsWith(`${path}/`))
+  );
 
-  const secondaryItems = [
-    {
-      text: 'Paramètres',
-      path: '/settings',
-      icon: '⚙️',
-    },
-    {
-      text: 'Support',
-      path: '/support',
-      icon: '🆘',
-    },
-  ];
-
-  const isActive = (path) => location.pathname === path;
+  const selectPage = (path) => {
+    navigate(path);
+    if (onNavigate) onNavigate();
+  };
 
   return (
-    <div className={`sidebar ${open ? 'open' : 'closed'}`}>
-      <div className="sidebar-content">
-        <Nav className="flex-column">
-          <div className="nav-section mb-4">
-            <h6 className="nav-section-title px-3 py-2 text-muted">MENU</h6>
-            {menuItems.map((item) => (
-              <Nav.Link
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                className={`nav-item ${isActive(item.path) ? 'active' : ''}`}
-              >
-                <span className="nav-icon">{item.icon}</span>
-                {open && <span className="nav-text">{item.text}</span>}
-              </Nav.Link>
-            ))}
-          </div>
-
-          <hr className="my-3" />
-
-          <div className="nav-section">
-            <h6 className="nav-section-title px-3 py-2 text-muted">AUTRES</h6>
-            {secondaryItems.map((item) => (
-              <Nav.Link
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                className={`nav-item ${isActive(item.path) ? 'active' : ''}`}
-              >
-                <span className="nav-icon">{item.icon}</span>
-                {open && <span className="nav-text">{item.text}</span>}
-              </Nav.Link>
-            ))}
-          </div>
-        </Nav>
-      </div>
-
-      {open && (
-        <div className="sidebar-footer p-3 text-center border-top">
-          <small className="text-muted">HJB Tracking System v2.0</small>
-        </div>
-      )}
-    </div>
+    <aside className={`sidebar ${open ? 'open' : 'closed'}`} aria-label="Navigation principale">
+      <Nav className="sidebar-content flex-column">
+        <button className="sidebar-brand" onClick={() => selectPage('/dashboard')} aria-label="SFED-TRAKING, accueil">
+          <TrackInovaLogo size="small" />
+        </button>
+        <div className="nav-section-title">{open ? 'GESTION DE FLOTTE' : 'MENU'}</div>
+        {menuItems.map((item) => (
+          <Nav.Link
+            key={item.path}
+            onClick={() => selectPage(item.path)}
+            className={`nav-item ${isActive(item.path) ? 'active' : ''}`}
+            aria-label={item.text}
+            title={!open ? item.text : undefined}
+          >
+            <span className="nav-icon">{item.icon}</span>
+            {open && <span className="nav-text">{item.text}</span>}
+          </Nav.Link>
+        ))}
+        <div className="sidebar-spacer" />
+        <Nav.Link
+          onClick={() => selectPage('/admin')}
+          className={`nav-item ${isActive('/admin') ? 'active' : ''}`}
+          aria-label="Administration"
+          title={!open ? 'Administration' : undefined}
+        >
+          <span className="nav-icon">⚙</span>
+          {open && <span className="nav-text">Administration</span>}
+        </Nav.Link>
+        {open && <div className="sidebar-footer">Suivi intelligent de votre flotte</div>}
+      </Nav>
+    </aside>
   );
 };
 

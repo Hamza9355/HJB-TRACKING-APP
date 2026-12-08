@@ -1,113 +1,125 @@
-import React, { useState } from 'react';
-import { Navbar, Nav, Container, Dropdown, Badge } from 'react-bootstrap';
-import { useNavigate } from 'react-router-dom';
-import { Bell } from 'react-bootstrap-icons';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Badge, Container, Dropdown, Nav, Navbar as BootstrapNavbar } from 'react-bootstrap';
+import { Link, useNavigate } from 'react-router-dom';
+import { Bell, BoxArrowRight, List } from 'react-bootstrap-icons';
+import toast from 'react-hot-toast';
+import { alertService, authService } from '../services/api';
+import { useSocket } from '../context/SocketContext';
 import './Navbar.css';
 
-const NavBar = ({ toggleSidebar, user }) => {
+const Navbar = ({ toggleSidebar, user }) => {
   const navigate = useNavigate();
+  const { socket } = useSocket();
+  const [alerts, setAlerts] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
 
-  // Mock notifications - à remplacer par des vraies données
-  const [notifications] = useState([
-    { id: 1, message: 'Session complétée: Casablanca → Rabat', timestamp: '5 min' },
-    { id: 2, message: 'Alerte: Ceinture non attachée', timestamp: '15 min' },
-    { id: 3, message: 'Route en retard de 10 minutes', timestamp: '1 heure' },
-  ]);
+  const loadAlerts = useCallback(async () => {
+    if (!localStorage.getItem('token')) return;
+    try {
+      const response = await alertService.getAll({ résolu: false });
+      setAlerts(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error('Erreur lors du chargement des notifications:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAlerts();
+  }, [loadAlerts]);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    socket.on('new_alert', loadAlerts);
+    socket.on('alert-updated', loadAlerts);
+    return () => {
+      socket.off('new_alert', loadAlerts);
+      socket.off('alert-updated', loadAlerts);
+    };
+  }, [socket, loadAlerts]);
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    navigate('/login');
+    authService.logout();
+    window.dispatchEvent(new Event('auth-state-changed'));
+    navigate('/login', { replace: true });
   };
 
-  return (
-    <Navbar expand="lg" className="navbar-modern sticky-top shadow-sm">
-      <Container fluid>
-        <Navbar.Brand href="/dashboard" className="fw-bold">
-          <span className="brand-logo">🎯</span>
-          HJB Tracking
-        </Navbar.Brand>
+  const firstName = user?.firstName || user?.first_name || user?.nom || 'Compte';
+  const unreadCount = alerts.filter((alert) => !alert.lu).length;
 
-        <Navbar.Toggle aria-controls="basic-navbar-nav" />
-        <Navbar.Collapse id="basic-navbar-nav">
-          <Nav className="ms-auto align-items-center gap-3">
-            {/* Notifications Dropdown */}
-            <div className="position-relative">
-              <Nav.Link 
-                href="#" 
-                className="position-relative"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setShowNotifications(!showNotifications);
-                }}
+  return (
+    <BootstrapNavbar expand="lg" className="navbar-modern sticky-top">
+      <Container fluid>
+        <div className="navbar-start">
+          <button className="sidebar-toggle" onClick={toggleSidebar} aria-label="Ouvrir ou fermer le menu">
+            <List size={23} />
+          </button>
+          <BootstrapNavbar.Brand as={Link} to="/dashboard" className="navbar-brand">
+            <span>SFED-TRAKING</span>
+            <small>Gestion de flotte</small>
+          </BootstrapNavbar.Brand>
+        </div>
+        <BootstrapNavbar.Toggle aria-controls="trackinova-navbar" />
+        <BootstrapNavbar.Collapse id="trackinova-navbar">
+          <Nav className="ms-auto align-items-center gap-2">
+            <div className="notification-anchor">
+              <button
+                type="button"
+                className="notification-button"
+                aria-label={`Notifications (${unreadCount} non lues)`}
+                aria-expanded={showNotifications}
+                onClick={() => setShowNotifications((value) => !value)}
               >
                 <Bell size={20} />
-                <Badge bg="danger" className="position-absolute top-0 start-100 translate-middle">
-                  {notifications.length}
-                </Badge>
-              </Nav.Link>
-              
-              {/* Notifications Panel */}
+                {unreadCount > 0 && <Badge bg="danger">{unreadCount > 99 ? '99+' : unreadCount}</Badge>}
+              </button>
               {showNotifications && (
                 <div className="notifications-panel">
                   <div className="notifications-header">
-                    <h6 className="mb-0">🔔 Notifications</h6>
-                    <button 
-                      className="btn-close btn-sm"
-                      onClick={() => setShowNotifications(false)}
-                    ></button>
+                    <strong>Alertes ouvertes</strong>
+                    <button className="notifications-close" onClick={() => setShowNotifications(false)} aria-label="Fermer">×</button>
                   </div>
                   <div className="notifications-body">
-                    {notifications.length === 0 ? (
-                      <p className="text-muted text-center py-3">Aucune notification</p>
-                    ) : (
-                      notifications.map(notif => (
-                        <div key={notif.id} className="notification-item">
-                          <p className="mb-1">{notif.message}</p>
-                          <small className="text-muted">{notif.timestamp}</small>
-                        </div>
-                      ))
-                    )}
+                    {alerts.length === 0 ? (
+                      <p className="text-muted text-center py-3 mb-0">Aucune alerte à traiter.</p>
+                    ) : alerts.slice(0, 6).map((alert) => (
+                      <button
+                        key={alert._id}
+                        className="notification-item"
+                        onClick={() => {
+                          setShowNotifications(false);
+                          navigate('/alerts');
+                        }}
+                      >
+                        <span>{alert.titre}</span>
+                        <small>{alert.vehicleId?.registration_number || 'Voiture'} · {alert.type}</small>
+                      </button>
+                    ))}
                   </div>
+                  <Link className="notifications-footer" to="/alerts" onClick={() => setShowNotifications(false)}>
+                    Consulter toutes les alertes
+                  </Link>
                 </div>
               )}
             </div>
 
-            {/* Chatbot */}
-            <Nav.Link href="/chatbot" className="chatbot-link">
-              🤖 AI Assistant
-            </Nav.Link>
-
-            {/* Profile Dropdown */}
             <Dropdown align="end">
-              <Dropdown.Toggle
-                variant="light"
-                id="dropdown-basic"
-                className="user-dropdown"
-              >
-                👤
-                {user && <span className="ms-2">{user.firstName}</span>}
+              <Dropdown.Toggle variant="light" id="account-menu" className="user-dropdown">
+                <span className="avatar-circle">{firstName.slice(0, 1).toUpperCase()}</span>
+                <span className="user-name">{firstName}</span>
               </Dropdown.Toggle>
-
               <Dropdown.Menu>
-                <Dropdown.Item href="/profile">
-                  👤 Mon Profil
-                </Dropdown.Item>
-                <Dropdown.Item href="/settings">
-                  ⚙️ Paramètres
-                </Dropdown.Item>
+                <Dropdown.Item as={Link} to="/admin">Administration</Dropdown.Item>
                 <Dropdown.Divider />
                 <Dropdown.Item onClick={handleLogout} className="text-danger">
-                  🚪 Déconnexion
+                  <BoxArrowRight className="me-2" /> Déconnexion
                 </Dropdown.Item>
               </Dropdown.Menu>
             </Dropdown>
           </Nav>
-        </Navbar.Collapse>
+        </BootstrapNavbar.Collapse>
       </Container>
-    </Navbar>
+    </BootstrapNavbar>
   );
 };
 
-export default NavBar;
+export default Navbar;

@@ -1,0 +1,46 @@
+.fuel-loading {
+  min-height: 60vh;
+  display: grid;
+  place-items: center;
+}
+
+.fuel-heading {
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.fuel-metric {
+  height: 100%;
+}
+
+.fuel-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fuel-ocr-text {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 8px;
+}
+
+.fuel-ocr-text summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.fuel-ocr-text pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 12px 0 0;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 600px) {
+  .fuel-heading {
+    flex-direction: column;
+  }
+}

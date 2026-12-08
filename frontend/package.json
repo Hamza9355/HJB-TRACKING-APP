@@ -2,7 +2,6 @@
   "name": "tracking-frontend",
   "version": "1.0.0",
   "private": true,
-  "homepage": "https://hamza9355.github.io/HJB-TRACKING-APP",
   "dependencies": {
     "@emotion/react": "^11.11.1",
     "@emotion/styled": "^11.11.0",
@@ -21,8 +20,9 @@
     "react-chartjs-2": "^5.2.0",
     "react-dom": "^18.2.0",
     "react-hot-toast": "^2.4.1",
-    "react-leaflet": "^5.0.0",
+    "react-leaflet": "^4.2.1",
     "react-router-dom": "^6.30.3",
+    "recharts": "^2.15.4",
     "socket.io-client": "^4.7.2"
   },
   "scripts": {

@@ -1,0 +1,127 @@
+/* SFED-TRAKING logo and branding */
+
+.trackinova-navbar {
+  background: linear-gradient(135deg, #00A8E0 0%, #007FAF 100%);
+  box-shadow: 0 2px 8px rgba(0, 168, 224, 0.3);
+}
+
+.trackinova-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+  font-size: 1.3rem;
+  color: white;
+  text-decoration: none;
+  transition: transform 0.3s ease, opacity 0.3s ease;
+}
+
+.trackinova-brand:hover {
+  transform: scale(1.05);
+  opacity: 0.9;
+  color: white;
+  text-decoration: none;
+}
+
+.trackinova-brand img {
+  height: 45px;
+  width: auto;
+  object-fit: contain;
+  transition: transform 0.3s ease;
+}
+
+.trackinova-brand:hover img {
+  transform: rotate(2deg) scale(1.08);
+}
+
+.trackinova-tagline {
+  font-size: 0.75rem;
+  opacity: 0.95;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+}
+
+/* Login/Register Page */
+.auth-container .trackinova-logo-container {
+  margin-bottom: 24px;
+  display: flex;
+  justify-content: center;
+  animation: slideDown 0.5s ease-out;
+}
+
+.auth-container .trackinova-logo-container img {
+  height: 100px;
+  width: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(0, 168, 224, 0.2));
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Dashboard Integration */
+.dashboard-header .trackinova-logo {
+  height: 50px;
+  width: auto;
+}
+
+/* Responsive */
+@media (max-width: 768px) {
+  .trackinova-brand {
+    font-size: 1rem;
+    gap: 8px;
+  }
+
+  .trackinova-brand img {
+    height: 35px;
+  }
+
+  .auth-container .trackinova-logo-container img {
+    height: 80px;
+  }
+}
+
+/* Gradient text for SFED-TRAKING */
+.trackinova-text {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* Logo animation on load */
+@keyframes logoFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.trackinova-logo-animate {
+  animation: logoFloat 3s ease-in-out infinite;
+}
+
+/* Loading state */
+.trackinova-logo.loading {
+  opacity: 0.7;
+  animation: spin 2s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
